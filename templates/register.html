@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <h1>Cash Register</h1>
+    <a class="button secondary" href="/admin/checkout">Checkout</a>
+</header>
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+{% if not active_id and not shift %}
+<section class="surface" aria-labelledby="open-shift">
+    <div class="surface-heading"><h2 id="open-shift">Open a shift</h2></div>
+    <form class="filters" method="post" action="/admin/register">
+        <input type="hidden" name="request_id" value="{{ request_id }}">
+        <label>Starting cash (PKR)<input type="number" step="0.01" min="0" name="starting_cash" required></label>
+        <button class="button primary" type="submit">Open shift</button>
+    </form>
+</section>
+{% endif %}
+{% if shift %}
+<section class="surface" aria-labelledby="shift-summary">
+    <div class="surface-heading"><div><h2 id="shift-summary">Shift #{{ shift.id }}</h2>
+        <p>{{ 'Closed' if shift.closed_at else 'Open' }} · Opened {{ shift.opened_at.strftime('%d %b %Y %H:%M') }} PKT</p></div>
+        {% if shift.closed_at %}<a class="button secondary" href="/admin/register">Current register</a>{% endif %}
+    </div>
+    <dl class="filters">
+        <div><dt>Starting cash</dt><dd>{{ shift.starting_cash | money }}</dd></div>
+        <div><dt>Cash sales</dt><dd>{{ shift.sales | money }}</dd></div>
+        <div><dt>Cash refunds</dt><dd>{{ shift.refunds | money }}</dd></div>
+        <div><dt>Expected cash</dt><dd>{{ shift.expected | money }}</dd></div>
+        {% if shift.closed_at %}
+        <div><dt>Counted cash</dt><dd>{{ shift.counted_cash | money }}</dd></div>
+        <div><dt>Difference (counted − expected)</dt><dd>{{ (shift.counted_cash - shift.expected) | money }}</dd></div>
+        {% endif %}
+    </dl>
+    {% if not shift.closed_at %}
+    <form class="filters" method="post" action="/admin/register/{{ shift.id }}">
+        <input type="hidden" name="request_id" value="{{ request_id }}">
+        <label>Counted cash (PKR)<input type="number" step="0.01" min="0" name="counted_cash" required></label>
+        <button class="button primary" type="submit">Close shift</button>
+    </form>
+    {% endif %}
+</section>
+{% endif %}
+{% if shifts %}
+<section class="surface report-section" aria-labelledby="shift-history">
+    <div class="surface-heading"><h2 id="shift-history">Shift history</h2></div>
+    <table><thead><tr><th>Shift</th><th>Opened (PKT)</th><th>Closed (PKT)</th></tr></thead><tbody>
+        {% for item in shifts %}<tr><th scope="row"><a href="/admin/register/{{ item.id }}">Shift #{{ item.id }}</a></th>
+            <td>{{ item.opened_at.strftime('%d %b %Y %H:%M') }}</td>
+            <td>{{ item.closed_at.strftime('%d %b %Y %H:%M') if item.closed_at else 'Open' }}</td>
+        </tr>{% endfor %}
+    </tbody></table>
+</section>
+{% endif %}
+{% endblock %}

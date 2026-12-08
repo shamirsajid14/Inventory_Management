@@ -8,6 +8,8 @@ __pycache__/
 venv/
 *.dump
 *.backup
+*.bak
+*.pdf
 *.sql.gz
 *dump*.sql
 inventory-e2e-*/

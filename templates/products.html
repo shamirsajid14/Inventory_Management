@@ -8,6 +8,7 @@
     <div class="page-actions">
         <a class="button primary" data-panel-link href="{{ filters.url(action='new') }}"><span aria-hidden="true">+</span> Add product</a>
         <a class="button secondary" data-panel-link href="{{ filters.url(action='add-category') }}">Add category</a>
+        {% if section == 'Products' %}<a class="button secondary" href="/admin/products/labels">Print Labels</a>{% endif %}
     </div>
 </header>
 

@@ -6,7 +6,11 @@
         <h1>Returns for sale #{{ sale.id }}</h1>
         <p>{{ sale.name }} · {{ sale.sold_at.strftime('%d %b %Y, %H:%M') }} PKT</p>
     </div>
+    {% if sale.receipt_id %}
+    <a class="button secondary" href="/admin/sales?receipt={{ sale.receipt_id }}">Back to receipt #{{ sale.receipt_id }}</a>
+    {% else %}
     <a class="button secondary" href="/admin/sales">Back to Sales History</a>
+    {% endif %}
 </header>
 
 <section class="metrics" aria-label="Original sale and returns">
@@ -46,6 +50,7 @@
     <div class="filters">
         <p>{{ quote.quantity | quantity(sale.unit) }} · {{ conditions[quote.condition] }}</p>
         <p><strong>{{ quote.refund | money }} refund</strong></p>
+        {% if sale.receipt_id %}<p>This cash refund is recorded in the currently open register shift.</p>{% endif %}
         <p>Stock added {{ (quote.quantity if quote.condition == 'resellable' else 0) | quantity(sale.unit) }}</p>
         <p>{{ quote.reason }}</p>
     </div>

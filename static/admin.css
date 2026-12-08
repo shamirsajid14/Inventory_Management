@@ -363,3 +363,16 @@ tbody th { min-width: 10.2rem; }
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
     .button:hover, .metric:hover { transform: none; }
 }
+.scan-preview {
+    display: block;
+    width: min(100%, 32rem);
+    margin: 1rem auto;
+}
+
+.scan-preview[hidden], #camera-stop[hidden], #camera-manual[hidden], #label-empty[hidden] {
+    display: none;
+}
+
+.checkout-feedback { margin: .5rem 1rem 1rem; }
+.checkout-feedback:empty { margin: 0; }
+.return-quantities { display: grid; gap: .2rem; margin-bottom: .35rem; }

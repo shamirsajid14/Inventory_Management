@@ -22,6 +22,7 @@ def report_dates(start, end):
 class Totals:
     sales: int = 0
     revenue: Decimal = Decimal(0)
+    discounts: Decimal = Decimal(0)
     refunds: Decimal = Decimal(0)
     known_cogs: Decimal = Decimal(0)
     missing: int = 0
@@ -36,7 +37,7 @@ class Totals:
 
     @property
     def net_sales(self):
-        return self.revenue - self.refunds
+        return self.revenue - self.discounts - self.refunds
 
     @property
     def profit_status(self):
@@ -50,7 +51,7 @@ class Totals:
             return None
         return self.covered_revenue.quantize(PAISA) - self.covered_cogs.quantize(PAISA)
 
-    def add(self, unit, quantity, price, refund, condition, costed, cost):
+    def add(self, unit, quantity, price, refund, condition, costed, cost, discount):
         if refund is None:
             self.sales += 1
             self.quantities[unit] += quantity
@@ -63,9 +64,10 @@ class Totals:
                 return
             revenue = (quantity * price).quantize(PAISA)
             self.revenue += revenue
+            self.discounts += discount
             if costed:
                 self.covered_events += 1
-                self.covered_revenue += revenue * costed / quantity
+                self.covered_revenue += (revenue - discount) * costed / quantity
                 self.covered_cogs += cost
             return
 

@@ -15,6 +15,10 @@ PRE_FIFO_SCRIPTS = (
     "migrations/002_suppliers.sql", "migrations/003_purchase_orders.sql", "migrations/004_sales_returns.sql",
 )
 FIFO_MIGRATION = "migrations/005_fifo_costs.sql"
+POS_MIGRATIONS = (
+    "migrations/006_product_barcodes.sql", "migrations/007_pos_receipts.sql",
+    "migrations/008_cash_register.sql", "migrations/009_pos_discounts.sql",
+)
 
 
 @contextmanager
@@ -43,7 +47,7 @@ def disposable_database(scripts):
 
 @pytest.fixture(scope="session")
 def test_database():
-    with disposable_database((*PRE_FIFO_SCRIPTS, FIFO_MIGRATION)) as connect:
+    with disposable_database((*PRE_FIFO_SCRIPTS, FIFO_MIGRATION, *POS_MIGRATIONS)) as connect:
         yield connect
 
 
@@ -51,7 +55,8 @@ def test_database():
 def fifo_upgrade_database(monkeypatch):
     with disposable_database(PRE_FIFO_SCRIPTS) as connect:
         monkeypatch.setattr(models, "connect_db", connect)
-        yield connect, (ROOT / FIFO_MIGRATION).read_text(encoding="utf-8")
+        yield connect, "\n".join((ROOT / script).read_text(encoding="utf-8")
+                                 for script in (FIFO_MIGRATION, *POS_MIGRATIONS))
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +67,8 @@ def isolated_inventory(test_database, monkeypatch):
             """
             TRUNCATE purchase_delivery_items, purchase_deliveries, purchase_order_items, purchase_orders,
                      product_suppliers, suppliers, stock_movements, sale_returns, sales, products, categories,
-                     inventory_cost_layers, sale_cost_allocations, return_cost_allocations
+                     inventory_cost_layers, sale_cost_allocations, return_cost_allocations,
+                     product_barcodes, pos_receipts, register_shifts
             RESTART IDENTITY
             """
         )

@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% block content %}
+<link rel="stylesheet" href="/static/print.css">
+<script defer src="/static/print.js"></script>
+<nav class="page-actions receipt-actions no-print" aria-label="Receipt actions">
+    <button type="button" class="button primary" data-print>Print receipt</button>
+    <a class="button secondary" href="?layout=standard" {% if layout == 'standard' %}aria-current="page"{% endif %}>Standard</a>
+    <a class="button secondary" href="?layout=narrow" {% if layout == 'narrow' %}aria-current="page"{% endif %}>Narrow (80 mm)</a>
+    <a class="button secondary" href="/admin/checkout">Back to checkout</a>
+</nav>
+<article class="print-document surface receipt-document receipt-{{ layout }}">
+    <header class="receipt-heading">
+        <p class="receipt-store">{{ store_name }}</p>
+        {% if store_contact %}<p class="receipt-contact">{{ store_contact }}</p>{% endif %}
+        <h1>Receipt #{{ receipt.id }}</h1>
+        <p>{{ receipt.issued_at.strftime('%d %b %Y %H:%M:%S') }} PKT</p>
+    </header>
+    {% if layout == 'narrow' %}
+    <ul class="receipt-items">
+        {% for line in lines %}<li>
+            <strong>{{ line.name }}</strong>
+            <div><span>{{ line.quantity | quantity(line.unit) }} × {{ line.unit_price | money }}</span><span>{{ line.gross | money }}</span></div>
+            {% if line.discount_amount %}<div><span>Discount{% if line.discount_kind == 'percent' %} ({{ line.discount_value }}%){% endif %}</span><span>−{{ line.discount_amount | money }}</span></div>{% endif %}
+            <div><span>Line total</span><strong>{{ line.total | money }}</strong></div>
+        </li>{% endfor %}
+    </ul>
+    {% else %}
+    <div class="table-scroll"><table>
+        <thead><tr><th>Item</th><th>Quantity</th><th>Unit price (PKR)</th><th>Gross (PKR)</th><th>Discount (PKR)</th><th>Total (PKR)</th></tr></thead>
+        <tbody>{% for line in lines %}<tr><th scope="row">{{ line.name }}</th>
+            <td>{{ line.quantity | quantity(line.unit) }}</td><td>{{ line.unit_price | money }}</td><td>{{ line.gross | money }}</td>
+            <td>{{ line.discount_amount | money }}{% if line.discount_kind == 'percent' %} ({{ line.discount_value }}%){% endif %}</td>
+            <td>{{ line.total | money }}</td>
+        </tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+    <dl class="receipt-totals">
+        <div><dt>Subtotal</dt><dd>{{ receipt.gross | money }}</dd></div>
+        <div><dt>Discounts</dt><dd>{{ receipt.discounts | money }}</dd></div>
+        <div class="receipt-final"><dt>Total</dt><dd>{{ receipt.total | money }}</dd></div>
+        {% if receipt.shift_id %}
+        <div><dt>Cash tendered</dt><dd>{{ receipt.cash_tendered | money }}</dd></div>
+        <div><dt>Change</dt><dd>{{ receipt.change_due | money }}</dd></div>
+        {% endif %}
+    </dl>
+</article>
+{% endblock %}

@@ -17,12 +17,12 @@
 </section>
 {% if total is defined %}
 {% macro profit_headings() %}
-    <th scope="col">Gross sales (PKR)</th><th scope="col">Refunds (PKR)</th>
+    <th scope="col">Gross sales (PKR)</th><th scope="col">Discounts (PKR)</th><th scope="col">Refunds (PKR)</th>
     <th scope="col">Net sales (PKR)</th><th scope="col">Known COGS (PKR)</th>
     <th scope="col">Gross profit (PKR)</th><th scope="col">Profit status</th>
 {% endmacro %}
 {% macro profit_cells(summary) %}
-    <td>{{ summary.revenue | money }}</td><td>{{ summary.refunds | money }}</td>
+    <td>{{ summary.revenue | money }}</td><td>{{ summary.discounts | money }}</td><td>{{ summary.refunds | money }}</td>
     <td>{{ summary.net_sales | money }}</td><td>{{ summary.known_cogs | money }}</td>
     {% set profit = summary.gross_profit %}
     <td>{{ profit | money if profit is not none else 'Unavailable' }}</td><td>{{ summary.profit_status }}</td>

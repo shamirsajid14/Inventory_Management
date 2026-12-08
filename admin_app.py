@@ -3,7 +3,9 @@ import csv
 from dataclasses import dataclass
 from datetime import date, datetime
 from io import StringIO
+from os import getenv
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode
 from uuid import UUID, uuid4
 from psycopg.errors import ForeignKeyViolation
@@ -11,8 +13,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
 
 import models
+import cash_register
+import pos
+from qr_labels import make_product_qr, product_qr_payload
 from models import add_supplier, list_suppliers
 import reorder
 from reports import build_report, report_dates
@@ -127,6 +133,85 @@ def list_products():
     ]
     return {"Total": len(products), "Products": products}
 
+@app.get("/admin/checkout", response_class=HTMLResponse)
+def checkout_page(request: Request, code: str = "", mode: str = "code"):
+    code = code.strip()
+    product = models.find_product_by_code(code, mode) if code else None
+
+    return render(request, "checkout.html", {
+        "section": "Checkout",
+        "code": code,
+        "product": product, "mode": mode, "request_id": uuid4(), "receipts": pos.receipts(),
+        "shift_id": cash_register.active_shift_id(),
+    })
+
+class CartItem(BaseModel):
+    product_id: int = Field(gt=0, le=2_147_483_647)
+    quantity: str = Field(max_length=32)
+    discount_kind: Literal["", "fixed", "percent"] = ""
+    discount_value: str = Field(default="", max_length=32)
+
+
+class Cart(BaseModel):
+    items: list[CartItem] = Field(min_length=1, max_length=100)
+
+
+class Checkout(Cart):
+    request_id: UUID
+    expected_total: str = Field(max_length=24)
+    shift_id: int = Field(gt=0, le=9_223_372_036_854_775_807)
+    cash_tendered: str = Field(max_length=32)
+
+
+@app.get("/admin/checkout/lookup")
+def checkout_lookup(code: str, mode: str = "code"):
+    product = models.find_product_by_code(code, mode)
+    if product is None:
+        raise HTTPException(404, "No product matches that code. Check the label and try again.")
+    return {
+        **product, "price": str(product["price"]), "quantity": str(product["quantity"]),
+        "step": str(models.UNIT_STEPS[product["unit"]]),
+    }
+
+
+@app.post("/admin/checkout/quote")
+def checkout_quote(cart: Cart):
+    try:
+        lines, total = pos.quote(cart.items)
+    except models.InventoryError as error:
+        raise HTTPException(error.status, str(error)) from None
+    return {
+        "lines": {line.product.id: format(line.total, ".2f") for line in lines},
+        "discounts": {line.product.id: format(line.discount, ".2f") for line in lines},
+        "total": format(total, ".2f"),
+    }
+
+
+@app.post("/admin/checkout")
+def confirm_checkout(checkout: Checkout):
+    try:
+        receipt_id = pos.checkout(
+            checkout.items, checkout.request_id, checkout.expected_total, checkout.shift_id, checkout.cash_tendered,
+        )
+    except models.InventoryError as error:
+        raise HTTPException(error.status, str(error)) from None
+    return {"receipt_url": f"/admin/checkout/receipts/{receipt_id}"}
+
+
+@app.get("/admin/checkout/receipts/{receipt_id}", response_class=HTMLResponse)
+def receipt_page(request: Request, receipt_id: int, layout: Literal["standard", "narrow"] = "standard"):
+    if not 0 < receipt_id <= 9_223_372_036_854_775_807:
+        raise HTTPException(404, "Receipt not found.")
+    try:
+        receipt, lines = pos.receipt(receipt_id)
+    except models.InventoryError as error:
+        raise HTTPException(error.status, str(error)) from None
+    return render(request, "receipt.html", {
+        "section": "Checkout", "receipt": receipt, "lines": lines, "layout": layout,
+        "store_name": getenv("STORE_NAME", "").strip() or "Inventory Store",
+        "store_contact": getenv("STORE_CONTACT", "").strip(),
+    })
+
 
 def action_from_request(request):
     action = request.query_params.get("action")
@@ -219,6 +304,120 @@ async def _read_form(request: Request, *, max_bytes, max_fields):
 
 async def read_form(request: Request):
     return await _read_form(request, max_bytes=8192, max_fields=12)
+
+
+def render_register(request, shift_id=None, error=None):
+    shifts = cash_register.list_shifts()
+    active_id = next((shift["id"] for shift in shifts if shift["closed_at"] is None), None)
+    selected = shift_id if shift_id is not None else active_id
+    shift = cash_register.get_shift(selected) if selected is not None else None
+    if selected is not None and shift is None:
+        raise HTTPException(404, "Shift not found.")
+    return render(request, "register.html", {
+        "section": "Register", "shift": shift, "active_id": active_id,
+        "shifts": shifts, "request_id": uuid4(), "error": error,
+    }, error.status if error else 200)
+
+
+@app.get("/admin/register", response_class=HTMLResponse)
+def register_page(request: Request):
+    return render_register(request)
+
+
+@app.post("/admin/register", response_class=HTMLResponse)
+def register_open(request: Request, entries: dict = Depends(read_form)):
+    try:
+        token = UUID(entries.get("request_id", ""))
+    except ValueError:
+        return render_register(request, error=models.InventoryError("The opening form expired. Try again."))
+    try:
+        shift_id = cash_register.open_shift(entries.get("starting_cash", ""), token)
+    except models.InventoryError as error:
+        return render_register(request, error=error)
+    return RedirectResponse(f"/admin/register/{shift_id}", status_code=303)
+
+
+@app.get("/admin/register/{shift_id}", response_class=HTMLResponse)
+def register_shift_page(request: Request, shift_id: int):
+    if not 0 < shift_id <= 9_223_372_036_854_775_807:
+        raise HTTPException(404, "Shift not found.")
+    return render_register(request, shift_id)
+
+
+@app.post("/admin/register/{shift_id}", response_class=HTMLResponse)
+def register_close(request: Request, shift_id: int, entries: dict = Depends(read_form)):
+    if not 0 < shift_id <= 9_223_372_036_854_775_807:
+        raise HTTPException(404, "Shift not found.")
+    try:
+        token = UUID(entries.get("request_id", ""))
+    except ValueError:
+        return render_register(request, shift_id, models.InventoryError("The closing form expired. Try again."))
+    try:
+        cash_register.close_shift(shift_id, entries.get("counted_cash", ""), token)
+    except models.InventoryError as error:
+        return render_register(request, shift_id, error)
+    return RedirectResponse(f"/admin/register/{shift_id}", status_code=303)
+
+
+def label_products():
+    return sorted((models.Product(*row) for row in models.get_products()), key=lambda p: (p.name.casefold(), p.id))
+
+
+def render_label_picker(request, products, *, entries=None, error=None):
+    return render(request, "labels.html", {
+        "section": "Products", "products": products, "categories": models.get_product_categories(),
+        "entries": entries or {}, "error": error,
+    }, error.status if error else 200)
+
+
+@app.get("/admin/products/labels", response_class=HTMLResponse)
+def labels_page(request: Request):
+    return render_label_picker(request, label_products())
+
+
+async def read_label_form(request: Request):
+    return await _read_form(request, max_bytes=256 * 1024, max_fields=10_000)
+
+
+@app.post("/admin/products/labels", response_class=HTMLResponse)
+def labels_preview(request: Request, entries: dict = Depends(read_label_form)):
+    products = label_products()
+    try:
+        selected = {purchase_id(key.removeprefix("selected_"), "product") for key in entries if key.startswith("selected_")}
+        if not selected:
+            raise models.InventoryError("Select at least one product to print.")
+        if not selected <= {product.id for product in products}:
+            raise models.InventoryError("A selected product is no longer available.")
+        layout = entries.get("layout")
+        if layout not in {"a4", "single"}:
+            raise models.InventoryError("Choose the A4 sheet or single-label layout.")
+        labels = []
+        for product in products:
+            if product.id in selected:
+                raw = entries.get(f"copies_{product.id}", "")
+                if not raw.isascii() or not raw.isdecimal() or len(raw) > 3 or not 1 <= int(raw) <= 100:
+                    raise models.InventoryError(f"Enter 1 to 100 copies for {product.name}.")
+                labels.extend([product] * int(raw))
+                if len(labels) > 600:
+                    raise models.InventoryError("Print up to 600 labels per batch.")
+    except models.InventoryError as error:
+        return render_label_picker(request, products, entries=entries, error=error)
+    per_page = 24 if layout == "a4" else 1
+    return render(request, "label_preview.html", {
+        "section": "Products", "layout": layout,
+        "sheets": [labels[start:start + per_page] for start in range(0, len(labels), per_page)],
+    })
+
+
+@app.get("/admin/products/{product_id}/qr.png")
+def product_qr_image(product_id: int):
+    if not 0 < product_id <= 2_147_483_647:
+        raise HTTPException(404, "Product not found.")
+    try:
+        models.get_product(product_id)
+    except models.InventoryError as error:
+        raise HTTPException(error.status, str(error)) from None
+    return Response(make_product_qr(product_qr_payload(product_id)), media_type="image/png")
 
 
 async def read_delivery_form(request: Request):
@@ -557,9 +756,21 @@ def product_action(request: Request, entries: dict = Depends(read_form)):
 
 
 @app.get("/admin/sales", response_class=HTMLResponse)
-def sales_page(request: Request):
-    summary, results = models.get_sales_page(page_number(request.query_params.get("page")))
-    return render(request, "sales.html", {"section": "Sales", "summary": summary, "results": results})
+def sales_page(request: Request, receipt: str = ""):
+    number = receipt.strip().removeprefix("#")
+    valid = len(number) <= 19 and number.isascii() and number.isdecimal() and 0 < int(number) <= 9_223_372_036_854_775_807
+    if receipt.strip() and not valid:
+        return render(request, "sales.html", {
+            "section": "Sales", "receipt_query": receipt[:20], "search_error": "Enter a valid receipt number.",
+        }, 422)
+    receipt_id = int(number) if valid else None
+    summary, results = models.get_sales_page(
+        page_number(request.query_params.get("page")), page_size=100 if receipt_id else 15, receipt_id=receipt_id,
+    )
+    return render(request, "sales.html", {
+        "section": "Sales", "summary": summary, "results": results,
+        "receipt_query": str(receipt_id) if receipt_id else "", "receipt_id": receipt_id,
+    })
 
 
 def render_sale_return(request, sale_id, *, entries=None, error=None, preview=False):
@@ -647,7 +858,7 @@ def export_sales_report(start: str = "", end: str = ""):
         "Date (Pakistan time)", "Sales", "Known revenue (PKR)", "Kg sold",
         "Dozen sold", "Pieces sold", "Sales without price",
         "Group", "Start date", "End date", "Product ID", "Product",
-        "Gross sales (PKR)", "Refunds (PKR)", "Net sales (PKR)", "Known COGS (PKR)",
+        "Gross sales (PKR)", "Discounts (PKR)", "Refunds (PKR)", "Net sales (PKR)", "Known COGS (PKR)",
         "Gross profit (PKR)", "Profit status", "Sales with unknown cost",
         "Resellable returns with unknown cost", "Unknown cost kg sold",
         "Unknown cost dozen sold", "Unknown cost pieces sold", "Unknown cost kg restocked",
@@ -664,7 +875,7 @@ def export_sales_report(start: str = "", end: str = ""):
         writer.writerow([
             label, summary.sales, f"{summary.revenue:.2f}", *summary.quantities.values(), summary.missing,
             group, row_start, row_end, product_id, name,
-            f"{summary.revenue:.2f}", f"{summary.refunds:.2f}", f"{summary.net_sales:.2f}",
+            f"{summary.revenue:.2f}", f"{summary.discounts:.2f}", f"{summary.refunds:.2f}", f"{summary.net_sales:.2f}",
             f"{summary.known_cogs:.2f}", "" if profit is None else f"{profit:.2f}",
             summary.profit_status, summary.unknown_sales, summary.unknown_returns,
             *summary.unknown_sold.values(), *summary.unknown_restocked.values(),

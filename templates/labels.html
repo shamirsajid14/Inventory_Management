@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <h1>Print Labels</h1>
+    <a class="button secondary" href="/admin/products">Back to products</a>
+</header>
+<script defer src="/static/labels.js"></script>
+<form class="surface" method="post" action="/admin/products/labels" id="label-picker">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <div class="filters">
+        <label>Search products<input id="label-search" type="search" placeholder="Name or product ID"></label>
+        <label>Category<select id="label-category">
+            <option value="">All categories</option>
+            {% for category in categories %}<option value="{{ category }}">{{ category }}</option>{% endfor %}
+        </select></label>
+        <label>Print layout<select name="layout">
+            <option value="a4">A4 sheet</option>
+            <option value="single" {% if entries.get('layout') == 'single' %}selected{% endif %}>Single label per page</option>
+        </select></label>
+        <button class="button primary" type="submit">Preview labels</button>
+    </div>
+    <div class="table-scroll"><table>
+        <thead><tr><th>Select</th><th>Product</th><th>ID</th><th>Category</th><th>Copies</th></tr></thead>
+        <tbody>
+        {% for product in products %}
+        {% set selected_key = 'selected_' ~ product.id %}
+        {% set copies_key = 'copies_' ~ product.id %}
+        <tr data-name="{{ product.name }}" data-id="{{ product.id }}" data-category="{{ product.category or '' }}">
+            <td><input type="checkbox" name="{{ selected_key }}" value="1" aria-label="Select {{ product.name }}"
+                {% if selected_key in entries %}checked{% endif %}></td>
+            <th scope="row">{{ product.name }}</th><td>{{ product.id }}</td><td>{{ product.category or '—' }}</td>
+            <td><input type="number" min="1" max="100" step="1" name="{{ copies_key }}"
+                aria-label="Copies of {{ product.name }}" value="{{ entries.get(copies_key, '1') }}"></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    <p class="filters" id="label-empty" {% if products %}hidden{% endif %}>No products match.</p>
+</form>
+{% endblock %}

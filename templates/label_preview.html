@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block content %}
+<link rel="stylesheet" href="/static/print.css">
+<script defer src="/static/print.js"></script>
+<header class="page-header no-print">
+    <div><h1>Label print preview</h1><p>{{ 'A4 sheet' if layout == 'a4' else 'Single label per page' }}</p></div>
+    <div class="page-actions">
+        <button type="button" class="button primary" data-print>Print or save as PDF</button>
+        <a class="button secondary" href="/admin/products/labels">Pick another batch</a>
+    </div>
+</header>
+<div class="label-preview label-preview-{{ layout }}">
+    {% for sheet in sheets %}
+    <section class="label-page label-page-{{ layout }}" aria-label="Label page {{ loop.index }}">
+        {% for product in sheet %}
+        <article class="product-label">
+            <strong {% if product.name|length > 60 %}class="label-name-small"{% elif product.name|length > 30 %}class="label-name-medium"{% endif %}>{{ product.name }}</strong>
+            <img src="/admin/products/{{ product.id }}/qr.png" width="76" height="76" alt="QR for product {{ product.id }}">
+            <span>{{ product.id }}</span>
+        </article>
+        {% endfor %}
+    </section>
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,13 +1,14 @@
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
-from uuid import UUID
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
+from uuid import UUID, uuid4
 from psycopg.rows import dict_row
-
+import re
 from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
 
 import costing
 from database import connect_db
+from qr_labels import PRODUCT_QR_PREFIX
 
 
 UNIT_STEPS = {"kg": Decimal("0.001"), "dozen": Decimal("0.5"), "piece": Decimal("1")}
@@ -20,8 +21,8 @@ PRODUCT_COLUMNS = """
     category, COALESCE(unit, 'piece')
 """
 SALE_COLUMNS = """
-    s.id, s.product_id, p.name, s.quantity, s.unit, s.unit_price,
-    s.sold_at AT TIME ZONE 'Asia/Karachi'
+    s.id, s.product_id, COALESCE(s.receipt_product_name, p.name), s.quantity, s.unit, s.unit_price,
+    s.sold_at AT TIME ZONE 'Asia/Karachi', s.receipt_id, s.charged_amount, s.discount_amount
 """
 SORTS = {
     "name": "lower(name), id",
@@ -80,11 +81,16 @@ class SaleEntry:
     unit: str | None
     unit_price: Decimal | None
     sold_at: datetime
+    receipt_id: int | None = None
+    charged_amount: Decimal | None = None
+    discount_amount: Decimal = Decimal(0)
     returned: Decimal = Decimal(0)
     refunded: Decimal = Decimal(0)
 
     @property
     def total(self):
+        if self.charged_amount is not None:
+            return self.charged_amount
         if self.unit_price is None or not self.unit_price.is_finite():
             return None
         return self.quantity * self.unit_price
@@ -232,6 +238,23 @@ def get_product(product_id):
         return _read_product(cursor, product_id)
 
 
+def lock_register(cursor):
+    cursor.execute("SELECT pg_advisory_xact_lock(99194011)")
+
+
+def current_shift(cursor):
+    row = cursor.execute("SELECT id FROM register_shifts WHERE closed_at IS NULL").fetchone()
+    return row[0] if row else None
+
+
+def require_open_shift(cursor):
+    lock_register(cursor)
+    shift_id = current_shift(cursor)
+    if shift_id is None:
+        raise InventoryError("Open a register shift before accepting cash or recording a POS refund.", status=409)
+    return shift_id
+
+
 def add_product(name, price, quantity, min_stock, category, unit="piece"):
     values = validate_product(name, price, quantity, min_stock, category, unit)
     with connect_db() as connection, connection.cursor() as cursor:
@@ -372,22 +395,29 @@ def record_sale(product_id, amount, request_id: UUID | None = None):
                         raise InventoryError("Open a new sale form to record a different sale.", status=409)
                     return SaleResult(product, amount, previous[2], replayed=True)
 
-            product = _update_quantity(cursor, product, amount, subtract=True)
-            cursor.execute(
-                """
-                INSERT INTO sales (product_id, quantity, unit_price, unit, request_id)
-                VALUES (%s, %s, %s, %s, %s) RETURNING id
-                """,
-                (product_id, amount, product.price, product.unit, request_id),
-            )
-            sale_id = cursor.fetchone()[0]
-            _adjust_cost_layers(cursor, product, -amount, sale_id=sale_id)
-            _record_movement(cursor, product, "sale", -amount, sale_id=sale_id)
-            return SaleResult(product, amount, product.price)
+            return _save_sale(cursor, product, amount, request_id=request_id)
     except UniqueViolation as error:
         if error.diag.constraint_name != "sales_request_id_key":
             raise
         raise InventoryError("Open a new sale form to record a different sale.", status=409) from None
+
+
+def _save_sale(cursor, product, amount, *, request_id=None, receipt_id=None, charged_amount=None,
+               discount_kind=None, discount_value=None, discount_amount=Decimal(0)):
+    product = _update_quantity(cursor, product, amount, subtract=True)
+    cursor.execute(
+        """
+        INSERT INTO sales (product_id, quantity, unit_price, unit, request_id, receipt_id, receipt_product_name,
+                           charged_amount, discount_kind, discount_value, discount_amount)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+        """,
+        (product.id, amount, product.price, product.unit, request_id, receipt_id,
+         product.name if receipt_id is not None else None, charged_amount, discount_kind, discount_value, discount_amount),
+    )
+    sale_id = cursor.fetchone()[0]
+    _adjust_cost_layers(cursor, product, -amount, sale_id=sale_id)
+    _record_movement(cursor, product, "sale", -amount, sale_id=sale_id)
+    return SaleResult(product, amount, product.price)
 
 
 def quantity_label(quantity, unit):
@@ -528,8 +558,12 @@ def _calculate_refund(sale, quantity):
     if quantity > sale.returnable:
         remaining = quantity_label(sale.returnable, sale.unit)
         raise InventoryError(f"Only {remaining} can still be returned.", "quantity", 409)
-    # Round the cumulative value using the same paisa rounding as the displayed sale total.
-    cumulative = ((sale.returned + quantity) * sale.unit_price).quantize(PAISA, rounding=ROUND_HALF_EVEN)
+    returned = sale.returned + quantity
+    with localcontext() as precision:
+        precision.prec = 50
+        value = (returned * sale.charged_amount / sale.quantity if sale.charged_amount is not None
+                 else returned * sale.unit_price)
+        cumulative = value.quantize(PAISA, rounding=ROUND_HALF_EVEN)
     return cumulative - sale.refunded
 
 
@@ -568,13 +602,14 @@ def record_sale_return(sale_id, quantity, condition, reason, request_id: UUID, *
         if expected_refund is not None and expected_refund != format(refund, ".2f"):
             raise InventoryError("The refund amount has changed. Preview it again before confirming.", status=409)
 
+        shift_id = require_open_shift(cursor) if sale.receipt_id is not None else None
         cursor.execute(
             """
-            INSERT INTO sale_returns (sale_id, quantity, unit, refund_amount, condition, reason, request_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO sale_returns (sale_id, quantity, unit, refund_amount, condition, reason, request_id, shift_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (request_id) DO NOTHING RETURNING id
             """,
-            (sale_id, quantity, sale.unit, refund, condition, reason, request_id),
+            (sale_id, quantity, sale.unit, refund, condition, reason, request_id, shift_id),
         )
         entry = cursor.fetchone()
         if entry is None:
@@ -591,14 +626,15 @@ def record_sale_return(sale_id, quantity, condition, reason, request_id: UUID, *
         return ReturnResult(refund)
 
 
-def get_sales_page(page, page_size=15):
+def get_sales_page(page, page_size=15, *, receipt_id=None):
     with connect_db() as connection, connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         cursor.execute(
             """
             SELECT count(*), COALESCE(sum(quantity * unit_price), 0), count(DISTINCT product_id)
-            FROM sales
-            """
+            FROM sales WHERE %s::bigint IS NULL OR receipt_id = %s
+            """,
+            (receipt_id, receipt_id),
         )
         summary = cursor.fetchone()
         total = summary[0]
@@ -612,10 +648,11 @@ def get_sales_page(page, page_size=15):
                 SELECT sum(quantity) AS returned, sum(refund_amount) AS refunded
                 FROM sale_returns WHERE sale_id = s.id
             ) AS r ON true
+            WHERE %s::bigint IS NULL OR s.receipt_id = %s
             ORDER BY s.sold_at DESC, s.id DESC
             LIMIT %s OFFSET %s
             """,
-            (page_size, offset),
+            (receipt_id, receipt_id, page_size, offset),
         )
         return summary, Page([SaleEntry(*row) for row in cursor.fetchall()], total, number, pages)
 
@@ -631,7 +668,7 @@ def get_sales_report_rows(start, end):
             SELECT (s.sold_at AT TIME ZONE 'Asia/Karachi')::date AS day, p.id, p.name,
                    COALESCE(s.unit, p.unit, 'piece') AS unit, s.quantity, s.unit_price,
                    NULL::numeric AS refund, NULL::text AS condition,
-                   COALESCE(cost.quantity, 0), COALESCE(cost.amount, 0)
+                   COALESCE(cost.quantity, 0), COALESCE(cost.amount, 0), s.discount_amount
             FROM sales AS s
             JOIN products AS p ON p.id = s.product_id
             CROSS JOIN bounds
@@ -645,7 +682,7 @@ def get_sales_report_rows(start, end):
             UNION ALL
             SELECT (r.returned_at AT TIME ZONE 'Asia/Karachi')::date, p.id, p.name,
                    r.unit, r.quantity, NULL, r.refund_amount, r.condition,
-                   COALESCE(cost.quantity, 0), COALESCE(cost.amount, 0)
+                   COALESCE(cost.quantity, 0), COALESCE(cost.amount, 0), 0
             FROM sale_returns AS r
             JOIN sales AS s ON s.id = r.sale_id
             JOIN products AS p ON p.id = s.product_id
@@ -1065,3 +1102,59 @@ def receive_purchase_order(order_id, quantities, request_id: UUID):
             ("received" if complete else "partially_received", order_id),
         )
         return False
+
+def get_or_create_product_qr(product_id: int) -> str:
+    with connect_db() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM public.products WHERE id = %s FOR UPDATE",
+                (product_id,),
+            )
+            if cursor.fetchone() is None:
+                raise InventoryError("Product not found.")
+
+            cursor.execute(
+                """
+                SELECT barcode
+                FROM public.product_barcodes
+                WHERE product_id = %s AND LEFT(barcode, 3) = 'QR-'
+                """,
+                (product_id,),
+            )
+            existing = cursor.fetchone()
+            if existing is not None:
+                return existing[0]
+
+            code = f"QR-{uuid4().hex}"
+            cursor.execute(
+                """
+                INSERT INTO public.product_barcodes (barcode, product_id)
+                VALUES (%s, %s)
+                """,
+                (code, product_id),
+            )
+            return code
+
+def find_product_by_code(code: str, mode="code"):
+    code = code.strip()
+    explicit_id = mode == "id" or code.startswith(PRODUCT_QR_PREFIX)
+    code = code.removeprefix(PRODUCT_QR_PREFIX)
+    product_id = int(code) if re.fullmatch(r"[1-9][0-9]{0,9}", code) else None
+    if product_id is not None and product_id > 2_147_483_647:
+        product_id = None
+    if (explicit_id and product_id is None) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}", code):
+        return None
+
+    with connect_db() as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                """
+                SELECT p.id, p.name, p.price, p.quantity, p.unit
+                FROM public.products AS p
+                WHERE p.id = COALESCE(
+                    (SELECT product_id FROM public.product_barcodes WHERE barcode = %s), %s
+                )
+                """,
+                (None if explicit_id else code, product_id),
+            )
+            return cursor.fetchone()

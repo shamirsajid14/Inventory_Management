@@ -1,0 +1,52 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: inventory_demo
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: ${COMPOSE_DB_PASSWORD:?Set COMPOSE_DB_PASSWORD in .env}
+    volumes:
+      - inventory_pgdata:/var/lib/postgresql
+      - ./schema.sql:/docker-entrypoint-initdb.d/000_schema.sql:ro
+      - ./categories.sql:/docker-entrypoint-initdb.d/010_categories.sql:ro
+      - ./migrations/001_stock_movements.sql:/docker-entrypoint-initdb.d/101_stock_movements.sql:ro
+      - ./migrations/002_suppliers.sql:/docker-entrypoint-initdb.d/102_suppliers.sql:ro
+      - ./migrations/003_purchase_orders.sql:/docker-entrypoint-initdb.d/103_purchase_orders.sql:ro
+      - ./migrations/004_sales_returns.sql:/docker-entrypoint-initdb.d/104_sales_returns.sql:ro
+      - ./migrations/005_fifo_costs.sql:/docker-entrypoint-initdb.d/105_fifo_costs.sql:ro
+      - ./migrations/006_product_barcodes.sql:/docker-entrypoint-initdb.d/106_product_barcodes.sql:ro
+      - ./migrations/007_pos_receipts.sql:/docker-entrypoint-initdb.d/107_pos_receipts.sql:ro
+      - ./migrations/008_cash_register.sql:/docker-entrypoint-initdb.d/108_cash_register.sql:ro
+      - ./migrations/009_pos_discounts.sql:/docker-entrypoint-initdb.d/109_pos_discounts.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - PGPASSWORD="$$POSTGRES_PASSWORD" psql -X -w -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c 'SELECT charged_amount FROM public.sales LIMIT 0' >/dev/null
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: inventory_demo
+      PGUSER: inventory
+      PGPASSWORD: ${COMPOSE_DB_PASSWORD:?Set COMPOSE_DB_PASSWORD in .env}
+      STORE_NAME: ${STORE_NAME:-Inventory Store}
+      STORE_CONTACT: ${STORE_CONTACT:-}
+    ports:
+      - "127.0.0.1:${COMPOSE_APP_PORT:-8002}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/admin', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  inventory_pgdata:

@@ -1,0 +1,82 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <h1>Checkout</h1>
+    <a class="button secondary" href="/admin/register">{{ 'Register shift #' ~ shift_id if shift_id else 'Open a register shift' }}</a>
+</header>
+<script defer src="/static/vendor/jsQR-1.4.0.js"></script>
+<script defer src="/static/checkout.js"></script>
+
+<section class="surface" aria-label="Product lookup">
+    <form id="checkout-lookup" class="filters" action="/admin/checkout" method="get">
+        <label>Look up by<select name="mode">
+            <option value="code">Barcode or QR code</option>
+            <option value="id" {% if mode == 'id' %}selected{% endif %}>Product ID</option>
+        </select></label>
+        <label for="checkout-code">Product code or ID
+            <input id="checkout-code" type="text" name="code" value="{{ code }}" maxlength="64" autocomplete="off"
+                spellcheck="false" autofocus required>
+        </label>
+        <button type="submit" class="button primary">Add to cart</button>
+    </form>
+    <video id="checkout-video" class="scan-preview" autoplay muted playsinline hidden></video>
+    <div class="filters">
+        <button type="button" id="camera-start" class="button secondary">Scan with camera</button>
+        <button type="button" id="camera-stop" class="button secondary" hidden>Stop camera</button>
+        <button type="button" id="camera-manual" class="button secondary" hidden>Enter code manually</button>
+        <p id="camera-status" role="status">Scan into the code field with a keyboard-mode scanner or type a code.</p>
+    </div>
+    <p class="checkout-feedback" id="checkout-last-added" role="status"></p>
+    <p class="checkout-feedback form-error" id="checkout-lookup-error" role="alert" hidden></p>
+
+    {% if product %}
+    <div class="surface-heading">
+        <div>
+            <h2>{{ product.name }}</h2>
+            <p>{{ product.price | money }} per {{ product.unit }}</p>
+            <p>In stock: {{ product.quantity | quantity(product.unit) }}</p>
+        </div>
+    </div>
+    {% elif code %}
+    <p role="alert">No product matches that code. Check the label and try again.</p>
+    {% endif %}
+</section>
+<section class="surface report-section" aria-labelledby="cart-title" id="checkout-cart" data-token="{{ request_id }}" data-shift="{{ shift_id or '' }}">
+    <div class="surface-heading"><h2 id="cart-title">Cart</h2></div>
+    <p id="checkout-error" class="form-error" role="alert" hidden></p>
+    <div class="table-scroll"><table>
+        <thead><tr><th>Product</th><th>Quantity</th><th>Discount</th><th>Line total (PKR)</th><th><span class="skip-link">Actions</span></th></tr></thead>
+        <tbody id="cart-lines"></tbody>
+    </table></div>
+    <div class="filters">
+        <strong>Total <output id="checkout-total">Rs 0.00</output></strong>
+        {% if shift_id %}
+        <label>Cash tendered (PKR)<input id="checkout-cash" type="number" min="0" step="0.01" required></label>
+        {% else %}<p>Open a register shift to confirm a cash sale.</p>{% endif %}
+        <button type="button" id="checkout-confirm" class="button primary" disabled>Confirm sale</button>
+    </div>
+</section>
+<template id="cart-line-template"><tr>
+    <th scope="row" class="cart-product"></th>
+    <td><input type="number" class="cart-quantity" required></td>
+    <td><select class="cart-discount-kind">
+        <option value="">None</option><option value="fixed">Fixed (PKR)</option><option value="percent">Percentage</option>
+    </select>
+    <input type="number" class="cart-discount-value" min="0" step="0.01" disabled>
+    <small class="cart-discount-applied"></small></td>
+    <td class="cart-line-total"></td>
+    <td><button type="button" class="row-button cart-remove">Remove</button></td>
+</tr></template>
+{% if receipts %}
+<section class="surface report-section" aria-labelledby="receipt-list">
+    <div class="surface-heading"><h2 id="receipt-list">Recent receipts</h2></div>
+    <table><thead><tr><th>Receipt</th><th>Date (PKT)</th><th>Total (PKR)</th><th>Action</th></tr></thead>
+        <tbody>{% for receipt in receipts %}<tr>
+            <th scope="row"><a href="/admin/checkout/receipts/{{ receipt.id }}">Receipt #{{ receipt.id }}</a></th>
+            <td>{{ receipt.issued_at.strftime('%d %b %Y %H:%M') }}</td><td>{{ receipt.total | money }}</td>
+            <td><a class="row-button" href="/admin/checkout/receipts/{{ receipt.id }}?layout=narrow" aria-label="Reprint receipt #{{ receipt.id }}">Reprint</a></td>
+        </tr>{% endfor %}</tbody>
+    </table>
+</section>
+{% endif %}
+{% endblock %}
