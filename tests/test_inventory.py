@@ -132,7 +132,7 @@ def test_report_and_csv_share_pakistan_date_boundaries(test_database):
         assert "start=2025-01-10&amp;end=2025-01-10" in page.text
         export = client.get("/admin/sales/reports.csv", params=filters)
         assert export.status_code == 200 and "attachment" in export.headers["Content-Disposition"]
-        daily, total = csv.DictReader(StringIO(export.content.decode("utf-8-sig")))
+        daily, total, *_ = csv.DictReader(StringIO(export.content.decode("utf-8-sig")))
         assert daily["Date (Pakistan time)"] == "2025-01-10"
         assert daily["Sales"] == "2" and daily["Known revenue (PKR)"] == "85.00"
         assert Decimal(daily["Kg sold"]) == Decimal("0.25")

@@ -1,19 +1,27 @@
-from dataclasses import dataclass
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass, replace
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from uuid import UUID
+from psycopg.rows import dict_row
 
 from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
 
+import costing
 from database import connect_db
 
 
 UNIT_STEPS = {"kg": Decimal("0.001"), "dozen": Decimal("0.5"), "piece": Decimal("1")}
 MAX_PRICE = Decimal("99999999.99")
 MAX_QUANTITY = Decimal("9999999999.999")
+PAISA = Decimal("0.01")
+RETURN_CONDITIONS = {"resellable": "Resellable", "damaged": "Damaged"}
 PRODUCT_COLUMNS = """
     id, name, price, COALESCE(quantity, 0), COALESCE(min_stock, 0),
     category, COALESCE(unit, 'piece')
+"""
+SALE_COLUMNS = """
+    s.id, s.product_id, p.name, s.quantity, s.unit, s.unit_price,
+    s.sold_at AT TIME ZONE 'Asia/Karachi'
 """
 SORTS = {
     "name": "lower(name), id",
@@ -69,13 +77,59 @@ class SaleEntry:
     product_id: int
     name: str
     quantity: Decimal
-    unit: str
-    unit_price: Decimal
+    unit: str | None
+    unit_price: Decimal | None
     sold_at: datetime
+    returned: Decimal = Decimal(0)
+    refunded: Decimal = Decimal(0)
 
     @property
     def total(self):
+        if self.unit_price is None or not self.unit_price.is_finite():
+            return None
         return self.quantity * self.unit_price
+
+    @property
+    def review_details(self):
+        details = []
+        if self.unit is None:
+            details.append("original sale unit is missing")
+        elif not self.quantity.is_finite() or self.quantity % UNIT_STEPS[self.unit] != 0:
+            details.append("original sale quantity does not match its recorded unit")
+        if self.unit_price is None:
+            details.append("original unit price is missing")
+        elif not self.unit_price.is_finite():
+            details.append("original unit price is invalid")
+        return details
+
+    @property
+    def returnable(self):
+        return self.quantity - self.returned
+
+
+@dataclass(frozen=True)
+class SaleReturn:
+    id: int
+    quantity: Decimal
+    unit: str
+    refund: Decimal
+    condition: str
+    reason: str
+    returned_at: datetime
+
+
+@dataclass(frozen=True)
+class ReturnQuote:
+    quantity: Decimal
+    condition: str
+    reason: str
+    refund: Decimal
+
+
+@dataclass(frozen=True)
+class ReturnResult:
+    refund: Decimal
+    replayed: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +138,24 @@ class Page:
     total: int
     number: int
     pages: int
+
+
+@dataclass(frozen=True)
+class PurchaseOrderItem:
+    product_id: int
+    name: str
+    unit: str
+    ordered: Decimal
+    unit_cost: Decimal
+    received: Decimal
+
+    @property
+    def outstanding(self):
+        return self.ordered - self.received
+
+    @property
+    def total(self):
+        return self.ordered * self.unit_cost
 
 
 def decimal_value(value, label, field, limit, step, unit_error, *, positive=False):
@@ -171,7 +243,10 @@ def add_product(name, price, quantity, min_stock, category, unit="piece"):
             """,
             (*values, unit),
         )
-        return _product_or_error(cursor.fetchone())
+        product = _product_or_error(cursor.fetchone())
+        if product.quantity:
+            costing.add_layer(cursor, product.id, product.unit, product.quantity)
+        return product
 
 
 def update_product(name, price, quantity, min_stock, category, product_id):
@@ -189,9 +264,11 @@ def update_product(name, price, quantity, min_stock, category, product_id):
             (*values, product_id),
         )
         updated = _product_or_error(cursor.fetchone())
-        if updated.quantity != product.quantity:
+        change = updated.quantity - product.quantity
+        if change:
+            _adjust_cost_layers(cursor, product, change)
             _record_movement(
-                cursor, updated, "correction", updated.quantity - product.quantity,
+                cursor, updated, "correction", change,
                 note="Quantity changed during product edit."
             )
         return updated
@@ -205,17 +282,20 @@ def delete_product(product_id):
             )
             return _product_or_error(cursor.fetchone())
     except (ForeignKeyViolation, RestrictViolation) as error:
-        history = "stock history" if error.diag.constraint_name == "stock_movements_product_id_fkey" else "recorded sales"
+        history = {
+            "stock_movements_product_id_fkey": "stock history",
+            "purchase_order_items_product_id_fkey": "purchase orders",
+        }.get(error.diag.constraint_name, "recorded sales")
         raise InventoryError(f"This product has {history} and cannot be deleted.", status=409) from None
 
 
-def _record_movement(cursor, product, kind, change, *, note=None, sale_id=None):
+def _record_movement(cursor, product, kind, change, *, note=None, sale_id=None, return_id=None):
     cursor.execute(
         """
-        INSERT INTO stock_movements (product_id, kind, quantity_change, unit, note, balance, sale_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO stock_movements (product_id, kind, quantity_change, unit, note, balance, sale_id, return_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
-        (product.id, kind, change, product.unit, note, product.quantity, sale_id),
+        (product.id, kind, change, product.unit, note, product.quantity, sale_id, return_id),
     )
 
 
@@ -247,6 +327,13 @@ def _update_quantity(cursor, product, amount, *, subtract):
     return _product_or_error(cursor.fetchone())
 
 
+def _adjust_cost_layers(cursor, product, change, *, sale_id=None):
+    if change > 0:
+        costing.add_layer(cursor, product.id, product.unit, change)
+    elif not costing.consume_layers(cursor, product.id, product.unit, -change, sale_id=sale_id):
+        raise InventoryError("Stock does not match its cost layers. Review this product before removing stock.", status=409)
+
+
 def _change_stock(product_id, amount, *, subtract, note):
     note = (note or "").strip()
     if len(note) > 250 or "\x00" in note:
@@ -256,6 +343,7 @@ def _change_stock(product_id, amount, *, subtract, note):
         amount = stock_amount(amount, product.unit, positive=True)
         updated = _update_quantity(cursor, product, amount, subtract=subtract)
         kind, change = ("removal", -amount) if subtract else ("restock", amount)
+        _adjust_cost_layers(cursor, product, change)
         _record_movement(cursor, updated, kind, change, note=note or None)
         return updated
 
@@ -287,12 +375,13 @@ def record_sale(product_id, amount, request_id: UUID | None = None):
             product = _update_quantity(cursor, product, amount, subtract=True)
             cursor.execute(
                 """
-                INSERT INTO sales (product_id, quantity, unit_price, request_id)
-                VALUES (%s, %s, %s, %s) RETURNING id
+                INSERT INTO sales (product_id, quantity, unit_price, unit, request_id)
+                VALUES (%s, %s, %s, %s, %s) RETURNING id
                 """,
-                (product_id, amount, product.price, request_id),
+                (product_id, amount, product.price, product.unit, request_id),
             )
             sale_id = cursor.fetchone()[0]
+            _adjust_cost_layers(cursor, product, -amount, sale_id=sale_id)
             _record_movement(cursor, product, "sale", -amount, sale_id=sale_id)
             return SaleResult(product, amount, product.price)
     except UniqueViolation as error:
@@ -388,6 +477,120 @@ def inventory_summary():
         return cursor.fetchone()
 
 
+def _read_sale(cursor, sale_id, *, lock=False):
+    lock_clause = " FOR UPDATE OF s" if lock else ""
+    cursor.execute(
+        f"""
+        SELECT {SALE_COLUMNS} FROM sales AS s
+        JOIN products AS p ON p.id = s.product_id
+        WHERE s.id = %s{lock_clause}
+        """,
+        (sale_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise InventoryError("Sale not found.", status=404)
+    return SaleEntry(*row)
+
+
+def get_sale_return_details(sale_id):
+    with connect_db() as connection, connection.cursor() as cursor:
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        sale = _read_sale(cursor, sale_id)
+        cursor.execute(
+            """
+            SELECT id, quantity, unit, refund_amount, condition, reason,
+                   returned_at AT TIME ZONE 'Asia/Karachi'
+            FROM sale_returns WHERE sale_id = %s ORDER BY id DESC
+            """,
+            (sale_id,),
+        )
+        returns = [SaleReturn(*row) for row in cursor.fetchall()]
+        return replace(
+            sale, returned=sum((entry.quantity for entry in returns), Decimal(0)),
+            refunded=sum((entry.refund for entry in returns), Decimal(0)),
+        ), returns
+
+
+def _validate_sale_return(sale, quantity, condition, reason):
+    if sale.review_details:
+        raise InventoryError("This sale requires review before a refund can be issued.", status=409)
+    quantity = stock_amount(quantity, sale.unit, "quantity", positive=True)
+    if condition not in RETURN_CONDITIONS:
+        raise InventoryError("Choose Resellable or Damaged.", "condition")
+    reason = (reason or "").strip()
+    if not reason or len(reason) > 250 or "\x00" in reason:
+        raise InventoryError("Enter a return reason of 1 to 250 characters.", "reason")
+    return quantity, reason
+
+
+def _calculate_refund(sale, quantity):
+    if quantity > sale.returnable:
+        remaining = quantity_label(sale.returnable, sale.unit)
+        raise InventoryError(f"Only {remaining} can still be returned.", "quantity", 409)
+    # Round the cumulative value using the same paisa rounding as the displayed sale total.
+    cumulative = ((sale.returned + quantity) * sale.unit_price).quantize(PAISA, rounding=ROUND_HALF_EVEN)
+    return cumulative - sale.refunded
+
+
+def quote_sale_return(sale, quantity, condition, reason):
+    quantity, reason = _validate_sale_return(sale, quantity, condition, reason)
+    return ReturnQuote(quantity, condition, reason, _calculate_refund(sale, quantity))
+
+
+def record_sale_return(sale_id, quantity, condition, reason, request_id: UUID, *, expected_refund=None):
+    with connect_db() as connection, connection.cursor() as cursor:
+        # The totals query below must see earlier returns committed while waiting for the sale lock.
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        sale = _read_sale(cursor, sale_id, lock=True)
+        quantity, reason = _validate_sale_return(sale, quantity, condition, reason)
+        cursor.execute(
+            "SELECT sale_id, quantity, condition, reason, refund_amount FROM sale_returns WHERE request_id = %s",
+            (request_id,),
+        )
+        previous = cursor.fetchone()
+        conflict = "Open a new return form to record a different return."
+        if previous:
+            if previous[:4] != (sale_id, quantity, condition, reason):
+                raise InventoryError(conflict, status=409)
+            return ReturnResult(previous[4], replayed=True)
+
+        cursor.execute(
+            """
+            SELECT COALESCE(sum(quantity), 0), COALESCE(sum(refund_amount), 0)
+            FROM sale_returns WHERE sale_id = %s
+            """,
+            (sale_id,),
+        )
+        returned, refunded = cursor.fetchone()
+        cumulative_sale = replace(sale, returned=returned, refunded=refunded)
+        refund = _calculate_refund(cumulative_sale, quantity)
+        if expected_refund is not None and expected_refund != format(refund, ".2f"):
+            raise InventoryError("The refund amount has changed. Preview it again before confirming.", status=409)
+
+        cursor.execute(
+            """
+            INSERT INTO sale_returns (sale_id, quantity, unit, refund_amount, condition, reason, request_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (request_id) DO NOTHING RETURNING id
+            """,
+            (sale_id, quantity, sale.unit, refund, condition, reason, request_id),
+        )
+        entry = cursor.fetchone()
+        if entry is None:
+            raise InventoryError(conflict, status=409)
+        if condition == "resellable":
+            product = _read_product(cursor, sale.product_id, lock=True)
+            if product.unit != sale.unit:
+                raise InventoryError("The stock unit differs from the original sale unit. Review before restocking.", status=409)
+            updated = _update_quantity(cursor, product, quantity, subtract=False)
+            _record_movement(
+                cursor, updated, "return", quantity, note=f"Return #{entry[0]} for sale #{sale_id}.", return_id=entry[0],
+            )
+        costing.allocate_return(cursor, sale, entry[0], quantity, resellable=condition == "resellable")
+        return ReturnResult(refund)
+
+
 def get_sales_page(page, page_size=15):
     with connect_db() as connection, connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -401,11 +604,14 @@ def get_sales_page(page, page_size=15):
         total = summary[0]
         number, pages, offset = _page_window(total, page, page_size)
         cursor.execute(
-            """
-            SELECT s.id, p.id, p.name, s.quantity, COALESCE(p.unit, 'piece'), s.unit_price,
-                   s.sold_at AT TIME ZONE 'Asia/Karachi'
+            f"""
+            SELECT {SALE_COLUMNS}, COALESCE(r.returned, 0), COALESCE(r.refunded, 0)
             FROM sales AS s
             JOIN products AS p ON p.id = s.product_id
+            LEFT JOIN LATERAL (
+                SELECT sum(quantity) AS returned, sum(refund_amount) AS refunded
+                FROM sale_returns WHERE sale_id = s.id
+            ) AS r ON true
             ORDER BY s.sold_at DESC, s.id DESC
             LIMIT %s OFFSET %s
             """,
@@ -418,17 +624,444 @@ def get_sales_report_rows(start, end):
     with connect_db() as connection, connection.cursor() as cursor:
         cursor.execute(
             """
-            SELECT (s.sold_at AT TIME ZONE 'Asia/Karachi')::date AS day,
-                   p.id, p.name, COALESCE(p.unit, 'piece') AS unit,
-                   count(*), SUM(s.quantity), COALESCE(SUM(s.quantity * s.unit_price), 0),
-                   count(*) FILTER (WHERE s.unit_price IS NULL)
+            WITH bounds AS (
+                SELECT %s::timestamp AT TIME ZONE 'Asia/Karachi' AS first,
+                       (%s::date + 1)::timestamp AT TIME ZONE 'Asia/Karachi' AS after_last
+            )
+            SELECT (s.sold_at AT TIME ZONE 'Asia/Karachi')::date AS day, p.id, p.name,
+                   COALESCE(s.unit, p.unit, 'piece') AS unit, s.quantity, s.unit_price,
+                   NULL::numeric AS refund, NULL::text AS condition,
+                   COALESCE(cost.quantity, 0), COALESCE(cost.amount, 0)
             FROM sales AS s
             JOIN products AS p ON p.id = s.product_id
-            WHERE s.sold_at >= (%s::timestamp AT TIME ZONE 'Asia/Karachi')
-              AND s.sold_at < ((%s::date + 1)::timestamp AT TIME ZONE 'Asia/Karachi')
-            GROUP BY day, p.id, p.name, unit
-            ORDER BY day, p.id
+            CROSS JOIN bounds
+            LEFT JOIN LATERAL (
+                SELECT sum(a.quantity) AS quantity, sum(a.quantity * l.unit_cost) AS amount
+                FROM sale_cost_allocations AS a
+                JOIN inventory_cost_layers AS l ON l.id = a.layer_id
+                WHERE a.sale_id = s.id AND l.unit_cost IS NOT NULL
+            ) AS cost ON true
+            WHERE s.sold_at >= bounds.first AND s.sold_at < bounds.after_last
+            UNION ALL
+            SELECT (r.returned_at AT TIME ZONE 'Asia/Karachi')::date, p.id, p.name,
+                   r.unit, r.quantity, NULL, r.refund_amount, r.condition,
+                   COALESCE(cost.quantity, 0), COALESCE(cost.amount, 0)
+            FROM sale_returns AS r
+            JOIN sales AS s ON s.id = r.sale_id
+            JOIN products AS p ON p.id = s.product_id
+            CROSS JOIN bounds
+            LEFT JOIN LATERAL (
+                SELECT sum(ra.quantity) AS quantity, sum(ra.quantity * l.unit_cost) AS amount
+                FROM return_cost_allocations AS ra
+                JOIN sale_cost_allocations AS a ON a.id = ra.sale_allocation_id
+                JOIN inventory_cost_layers AS l ON l.id = a.layer_id
+                WHERE ra.return_id = r.id AND l.unit_cost IS NOT NULL
+            ) AS cost ON r.condition = 'resellable'
+            WHERE r.returned_at >= bounds.first AND r.returned_at < bounds.after_last
+            ORDER BY 1, 2
             """,
             (start, end),
         )
         return cursor.fetchall()
+
+
+def add_supplier(
+    name: str,
+    contact_name: str | None = None,
+    phone: str | None = None,
+    email: str | None = None,
+    lead_time_days: int | None = None,
+) -> int:
+    name = name.strip()
+    if not name:
+        raise ValueError("Supplier name is required.")
+
+    with connect_db() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO public.suppliers
+                    (name, contact_name, phone, email, lead_time_days)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (name, contact_name, phone, email, lead_time_days),
+            )
+            supplier_id = cursor.fetchone()[0]
+
+    return supplier_id
+
+
+def list_suppliers(search : str=""):
+    with connect_db() as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, contact_name, phone, email,
+                       lead_time_days, is_active
+                FROM public.suppliers
+                WHERE strpos(LOWER(name),LOWER(%s))>0
+                ORDER BY LOWER(name), id
+                """,
+                (search.strip(),),
+            )
+            return cursor.fetchall()
+
+
+def get_supplier(supplier_id: int):
+    with connect_db() as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, contact_name, phone, email,
+                       lead_time_days, is_active
+                FROM public.suppliers
+                WHERE id = %s
+                """,
+                (supplier_id,),
+            )
+            return cursor.fetchone()
+
+def update_supplier(
+    supplier_id: int,
+    *,
+    name: str,
+    contact_name: str | None,
+    phone: str | None,
+    email: str | None,
+    lead_time_days: int | None,
+    is_active: bool,
+) -> bool:
+    name = name.strip()
+    if not name:
+        raise ValueError("Supplier name is required.")
+
+    with connect_db() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE public.suppliers
+                SET name = %s,
+                    contact_name = %s,
+                    phone = %s,
+                    email = %s,
+                    lead_time_days = %s,
+                    is_active = %s
+                WHERE id = %s
+                """,
+                (
+                    name,
+                    contact_name,
+                    phone,
+                    email,
+                    lead_time_days,
+                    is_active,
+                    supplier_id,
+                ),
+            )
+            return cursor.rowcount == 1
+
+
+
+def link_product_to_supplier(product_id: int, supplier_id: int) -> bool:
+    with connect_db() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO public.product_suppliers (product_id, supplier_id)
+                VALUES (%s, %s)
+                ON CONFLICT (product_id, supplier_id) DO NOTHING
+                """,
+                (product_id, supplier_id),
+            )
+            return cursor.rowcount == 1
+
+def list_supplier_products(supplier_id: int):
+    with connect_db() as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                """
+                SELECT p.id, p.name, p.category, p.unit
+                FROM public.product_suppliers AS ps
+                JOIN public.products AS p ON p.id = ps.product_id
+                WHERE ps.supplier_id = %s
+                ORDER BY LOWER(p.name), p.id
+                """,
+                (supplier_id,),
+            )
+            return cursor.fetchall()
+
+
+def list_purchase_orders():
+    with connect_db() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            """
+            SELECT o.id, s.name AS supplier_name, o.status, o.expected_delivery_date
+            FROM purchase_orders AS o
+            JOIN suppliers AS s ON s.id = o.supplier_id
+            ORDER BY o.id DESC
+            """
+        )
+        return cursor.fetchall()
+
+
+def _purchase_order_items(cursor, order_id):
+    cursor.execute(
+        """
+        SELECT i.product_id, p.name, i.unit, i.quantity_ordered, i.unit_cost,
+               COALESCE(r.received, 0)
+        FROM purchase_order_items AS i
+        JOIN products AS p ON p.id = i.product_id
+        LEFT JOIN (
+            SELECT product_id, sum(quantity_received) AS received
+            FROM purchase_delivery_items WHERE order_id = %s GROUP BY product_id
+        ) AS r USING (product_id)
+        WHERE i.order_id = %s
+        ORDER BY i.product_id
+        """,
+        (order_id, order_id),
+    )
+    return [PurchaseOrderItem(*row) for row in cursor.fetchall()]
+
+
+def get_purchase_order(order_id):
+    with connect_db() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        cursor.execute(
+            """
+            SELECT o.id, o.supplier_id, s.name AS supplier_name, o.status, o.expected_delivery_date
+            FROM purchase_orders AS o
+            JOIN suppliers AS s ON s.id = o.supplier_id
+            WHERE o.id = %s
+            """,
+            (order_id,),
+        )
+        order = cursor.fetchone()
+        if order is None:
+            raise InventoryError("Purchase order not found.", status=404)
+        with connection.cursor() as item_cursor:
+            return order, _purchase_order_items(item_cursor, order_id)
+
+
+def _lock_purchase_order(cursor, order_id):
+    cursor.execute("SELECT supplier_id, status FROM purchase_orders WHERE id = %s FOR UPDATE", (order_id,))
+    order = cursor.fetchone()
+    if order is None:
+        raise InventoryError("Purchase order not found.", status=404)
+    return order
+
+
+def _require_draft(status):
+    if status != "draft":
+        raise InventoryError("Only draft purchase orders can be edited or confirmed.", status=409)
+
+
+def _require_active_supplier(cursor, supplier_id):
+    cursor.execute("SELECT is_active FROM suppliers WHERE id = %s FOR SHARE", (supplier_id,))
+    supplier = cursor.fetchone()
+    if not supplier or not supplier[0]:
+        raise InventoryError("Choose an active supplier.", "supplier_id")
+
+
+def _validate_order_products(cursor, order_id, supplier_id):
+    cursor.execute("SELECT count(*) FROM purchase_order_items WHERE order_id = %s", (order_id,))
+    count = cursor.fetchone()[0]
+    cursor.execute(
+        """
+        SELECT i.product_id FROM purchase_order_items AS i
+        JOIN product_suppliers AS ps USING (product_id)
+        JOIN products AS p ON p.id = i.product_id AND COALESCE(p.unit, 'piece') = i.unit
+        WHERE i.order_id = %s AND ps.supplier_id = %s
+        ORDER BY i.product_id
+        FOR SHARE OF ps, p
+        """,
+        (order_id, supplier_id),
+    )
+    if len(cursor.fetchall()) != count:
+        raise InventoryError("Every item must use the product's stock unit and be linked to the selected supplier.")
+    return count
+
+
+def _create_purchase_order(cursor, supplier_id, expected_date):
+    cursor.execute(
+        """
+        INSERT INTO purchase_orders (supplier_id, expected_delivery_date)
+        VALUES (%s, %s) RETURNING id
+        """,
+        (supplier_id, expected_date),
+    )
+    return cursor.fetchone()[0]
+
+
+def save_purchase_order(supplier_id: int, expected_date: date | None, *, order_id=None):
+    with connect_db() as connection, connection.cursor() as cursor:
+        if order_id is not None:
+            _, status = _lock_purchase_order(cursor, order_id)
+            _require_draft(status)
+        _require_active_supplier(cursor, supplier_id)
+        if order_id is None:
+            return _create_purchase_order(cursor, supplier_id, expected_date)
+        _validate_order_products(cursor, order_id, supplier_id)
+        cursor.execute(
+            "UPDATE purchase_orders SET supplier_id = %s, expected_delivery_date = %s WHERE id = %s",
+            (supplier_id, expected_date, order_id),
+        )
+        return order_id
+
+
+def _save_purchase_order_item(cursor, order_id, supplier_id, product_id, quantity, unit_cost):
+    cursor.execute(
+        """
+        SELECT COALESCE(p.unit, 'piece') FROM product_suppliers AS ps
+        JOIN products AS p ON p.id = ps.product_id
+        WHERE ps.supplier_id = %s AND ps.product_id = %s
+        FOR SHARE OF ps, p
+        """,
+        (supplier_id, product_id),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise InventoryError("Choose a product linked to this supplier.", "product_id")
+    unit = row[0]
+    quantity = stock_amount(quantity, unit, "quantity", positive=True)
+    unit_cost = decimal_value(
+        unit_cost, "Purchase cost", "unit_cost", MAX_PRICE, Decimal("0.01"),
+        "Purchase cost allows up to two decimal places.",
+    )
+    cursor.execute(
+        """
+        INSERT INTO purchase_order_items (order_id, product_id, unit, quantity_ordered, unit_cost)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (order_id, product_id) DO UPDATE SET
+            unit = EXCLUDED.unit, quantity_ordered = EXCLUDED.quantity_ordered, unit_cost = EXCLUDED.unit_cost
+        """,
+        (order_id, product_id, unit, quantity, unit_cost),
+    )
+
+
+def save_purchase_order_item(order_id, product_id, quantity, unit_cost):
+    with connect_db() as connection, connection.cursor() as cursor:
+        supplier_id, status = _lock_purchase_order(cursor, order_id)
+        _require_draft(status)
+        _require_active_supplier(cursor, supplier_id)
+        _save_purchase_order_item(cursor, order_id, supplier_id, product_id, quantity, unit_cost)
+
+
+def create_purchase_order_with_item(supplier_id, product_id, quantity, unit_cost):
+    with connect_db() as connection, connection.cursor() as cursor:
+        _require_active_supplier(cursor, supplier_id)
+        order_id = _create_purchase_order(cursor, supplier_id, None)
+        _save_purchase_order_item(cursor, order_id, supplier_id, product_id, quantity, unit_cost)
+        return order_id
+
+
+def remove_purchase_order_item(order_id, product_id):
+    with connect_db() as connection, connection.cursor() as cursor:
+        _, status = _lock_purchase_order(cursor, order_id)
+        _require_draft(status)
+        cursor.execute(
+            "DELETE FROM purchase_order_items WHERE order_id = %s AND product_id = %s",
+            (order_id, product_id),
+        )
+
+
+def confirm_purchase_order(order_id):
+    with connect_db() as connection, connection.cursor() as cursor:
+        supplier_id, status = _lock_purchase_order(cursor, order_id)
+        _require_draft(status)
+        _require_active_supplier(cursor, supplier_id)
+        if not _validate_order_products(cursor, order_id, supplier_id):
+            raise InventoryError("Add at least one item before confirming the order.")
+        cursor.execute("UPDATE purchase_orders SET status = 'ordered' WHERE id = %s", (order_id,))
+
+
+def cancel_purchase_order(order_id):
+    with connect_db() as connection, connection.cursor() as cursor:
+        _, status = _lock_purchase_order(cursor, order_id)
+        cursor.execute("SELECT 1 FROM purchase_deliveries WHERE order_id = %s LIMIT 1", (order_id,))
+        if status not in {"draft", "ordered"} or cursor.fetchone() is not None:
+            raise InventoryError("Only drafts and orders without deliveries can be cancelled.", status=409)
+        cursor.execute("UPDATE purchase_orders SET status = 'cancelled' WHERE id = %s", (order_id,))
+
+
+def receive_purchase_order(order_id, quantities, request_id: UUID):
+    with connect_db() as connection, connection.cursor() as cursor:
+        # Read the receipt totals in a new snapshot after acquiring the order lock.
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        _, status = _lock_purchase_order(cursor, order_id)
+        items = {item.product_id: item for item in _purchase_order_items(cursor, order_id)}
+        amounts = {}
+        for product_id, value in quantities.items():
+            item = items.get(product_id)
+            if item is None:
+                raise InventoryError("Enter quantities for items on this purchase order.")
+            if str(value).strip():
+                amount = stock_amount(value, item.unit, "quantity")
+                if amount:
+                    amounts[product_id] = amount
+        if not amounts:
+            raise InventoryError("Enter a quantity greater than zero for at least one item.")
+
+        cursor.execute("SELECT id, order_id FROM purchase_deliveries WHERE request_id = %s", (request_id,))
+        previous = cursor.fetchone()
+        if previous:
+            delivery_id, previous_order = previous
+            if previous_order == order_id:
+                cursor.execute(
+                    """
+                    SELECT product_id, quantity_received FROM purchase_delivery_items
+                    WHERE order_id = %s AND delivery_id = %s
+                    """,
+                    (order_id, delivery_id),
+                )
+                if dict(cursor.fetchall()) == amounts:
+                    return True
+            raise InventoryError("Open a new delivery form to record a different delivery.", status=409)
+
+        if status not in {"ordered", "partially_received"}:
+            raise InventoryError("This purchase order cannot receive deliveries.", status=409)
+
+        for product_id, amount in amounts.items():
+            item = items[product_id]
+            if amount > item.outstanding:
+                outstanding = quantity_label(item.outstanding, item.unit)
+                raise InventoryError(f"Only {outstanding} are outstanding for {item.name}.", status=409)
+
+        cursor.execute(
+            """
+            INSERT INTO purchase_deliveries (order_id, request_id)
+            VALUES (%s, %s) ON CONFLICT (request_id) DO NOTHING RETURNING id
+            """,
+            (order_id, request_id),
+        )
+        delivery = cursor.fetchone()
+        if delivery is None:
+            raise InventoryError("Open a new delivery form to record a different delivery.", status=409)
+        delivery_id = delivery[0]
+        for product_id, amount in sorted(amounts.items()):
+            item = items[product_id]
+            product = _read_product(cursor, product_id, lock=True)
+            if product.unit != item.unit:
+                raise InventoryError(f"The stock unit for {item.name} has changed.", status=409)
+            updated = _update_quantity(cursor, product, amount, subtract=False)
+            cursor.execute(
+                """
+                INSERT INTO purchase_delivery_items (order_id, delivery_id, product_id, unit, quantity_received)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (order_id, delivery_id, product_id, item.unit, amount),
+            )
+            costing.add_layer(
+                cursor, product_id, item.unit, amount, unit_cost=item.unit_cost,
+                order_id=order_id, delivery_id=delivery_id,
+            )
+            _record_movement(
+                cursor, updated, "restock", amount, note=f"Purchase order #{order_id}, delivery #{delivery_id}."
+            )
+
+        complete = all(amounts.get(item.product_id, 0) == item.outstanding for item in items.values())
+        cursor.execute(
+            "UPDATE purchase_orders SET status = %s WHERE id = %s",
+            ("received" if complete else "partially_received", order_id),
+        )
+        return False

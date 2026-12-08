@@ -1,0 +1,76 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set values = form_values | default(supplier) %}
+
+<header class="page-header">
+    <h1>Edit supplier</h1>
+    <a class="button secondary" href="/admin/suppliers">Back to suppliers</a>
+</header>
+
+<section class="surface">
+    {% if form_error %}
+    <p role="alert">{{ form_error }}</p>
+    {% endif %}
+
+    <form class="filters" action="/admin/suppliers/{{ supplier.id }}/edit" method="post">
+        <label>Supplier name
+            <input type="text" name="name" maxlength="150" value="{{ values.name }}" required>
+        </label>
+
+        <label>Contact name
+            <input type="text" name="contact_name" maxlength="150" value="{{ values.contact_name or '' }}">
+        </label>
+
+        <label>Phone
+            <input type="tel" name="phone" maxlength="40" value="{{ values.phone or '' }}">
+        </label>
+
+        <label>Email
+            <input type="email" name="email" maxlength="254" value="{{ values.email or '' }}">
+        </label>
+
+        <label>Delivery lead time (days)
+            <input type="number" name="lead_time_days" min="0" step="1"
+                value="{{ values.lead_time_days if values.lead_time_days is not none else '' }}">
+        </label>
+
+        <label class="checkbox">
+            <input type="checkbox" name="is_active" value="1" {% if values.is_active %}checked{% endif %}>
+            Active supplier
+        </label>
+
+        <button type="submit" class="button primary">Save changes</button>
+    </form>
+</section>
+<section class="surface" aria-labelledby="linked-products-heading">
+    <div class="surface-heading">
+        <h2 id="linked-products-heading">Linked products</h2>
+    </div>
+
+    {% if linked_products %}
+    <ul>
+        {% for product in linked_products %}
+        <li>{{ product.name }} · {{ product.unit }}</li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p>No products linked to this supplier yet.</p>
+    {% endif %}
+    {% set linked_ids = linked_products | map(attribute='id') | list %}
+
+    <form class="filters" action="/admin/suppliers/{{ supplier.id }}/products" method="post">
+        <label>Product to link
+            <select name="product_id" required>
+                <option value="">Choose a product</option>
+                {% for product_id, name, price, quantity, minimum, category, unit in product_options %}
+                {% if product_id not in linked_ids %}
+                <option value="{{ product_id }}">{{ name }} (#{{ product_id }})</option>
+                {% endif %}
+                {% endfor %}
+            </select>
+        </label>
+
+        <button type="submit" class="button primary">Link product</button>
+    </form>
+</section>
+{% endblock %}

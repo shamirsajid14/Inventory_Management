@@ -1,0 +1,144 @@
+{% extends 'base.html' %}
+{% macro supplier_cells(option, unit) %}
+    <td>{{ option.supplier.name if option.supplier else '—' }}</td>
+    <td class="number">{{ option.supplier.lead_time_days if option.supplier and option.supplier.lead_time_days is not none else '—' }}</td>
+    <td class="number">{{ option.incoming | quantity(unit) if option.incoming is not none else '—' }}</td>
+{% endmacro %}
+{% macro suggested_quantity(option, unit) %}
+    {% if option.manual %}<span class="badge low">Manual review</span>
+    {% elif option.quantity is not none %}{{ option.quantity | quantity(unit) }}
+    {% else %}—{% endif %}
+{% endmacro %}
+{% macro exceptions(heading, heading_id, lines) %}
+    <section class="surface report-section" aria-labelledby="{{ heading_id }}">
+        <div class="surface-heading"><h2 id="{{ heading_id }}">{{ heading }}</h2></div>
+        <div class="table-scroll" tabindex="0" aria-labelledby="{{ heading_id }}">
+            <table>
+                <thead>
+                    <tr><th scope="col">Order</th><th scope="col">Product</th><th scope="col">Supplier</th>
+                        <th scope="col">Expected date</th><th scope="col" class="number">Outstanding</th></tr>
+                </thead>
+                <tbody>
+                    {% for line in lines %}
+                    <tr>
+                        <th scope="row"><a class="product-name" href="{{ purchase_url }}/{{ line.order_id }}">Order #{{ line.order_id }}</a></th>
+                        <td>{{ products[line.product_id].name }}</td>
+                        <td>{{ line.supplier }}</td><td>{{ line.expected_date or '—' }}</td>
+                        <td class="number">{{ line.outstanding | quantity(line.unit) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+{% endmacro %}
+
+{% block content %}
+<header class="page-header">
+    <div>
+        <h1>{{ row.product.name if row else 'Reorder Suggestions' }}</h1>
+        <p>Forecasts use the last {{ history_days }} completed days in Pakistan time and require {{ min_eligible_days }}
+            in-stock days, including {{ min_sales_days }} with sales.</p>
+    </div>
+    {% if row %}<a class="button secondary" href="{{ reorder_url }}">Back to suggestions</a>{% endif %}
+</header>
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+{% if row %}
+{% set product = row.product %}
+<section class="surface report-section" aria-labelledby="supplier-choice">
+    <div class="surface-heading"><h2 id="supplier-choice">Supplier and forecast</h2></div>
+    {% if suggestion.supplier %}
+    <form class="filters" method="get" action="{{ reorder_url }}/{{ product.id }}">
+        <label>Active supplier
+            <select name="supplier_id">
+                {% for option in row.suggestions %}
+                <option value="{{ option.supplier.id }}" {% if option.supplier.id == suggestion.supplier.id %}selected{% endif %}>
+                    {{ option.supplier.name }} (#{{ option.supplier.id }})
+                </option>
+                {% endfor %}
+            </select>
+        </label>
+        <button class="button secondary" type="submit">Recalculate</button>
+    </form>
+    {% else %}
+    <p class="filters">Link an active supplier from the <a class="text-link" href="/admin/suppliers">Suppliers page</a> to create a draft.</p>
+    {% endif %}
+</section>
+{% endif %}
+
+<section class="surface report-section" aria-label="Reorder quantities">
+    {% if row or candidates %}
+    <div class="table-scroll" tabindex="0" aria-label="Reorder quantities">
+        <table>
+            <thead>
+                <tr>
+                    {% if not row %}<th scope="col">Product</th>{% endif %}
+                    <th scope="col" class="number">On hand</th>
+                    <th scope="col" class="number">Minimum</th>
+                    <th scope="col">Supplier</th>
+                    <th scope="col" class="number">Lead time (days)</th>
+                    <th scope="col" class="number">Due within lead time</th>
+                    <th scope="col" class="number">Eligible days</th>
+                    {% if row %}
+                    <th scope="col" class="number">Days with sales</th>
+                    <th scope="col" class="number">Average daily sales</th>
+                    <th scope="col" class="number">Expected demand</th>
+                    {% endif %}
+                    <th scope="col">Suggested quantity</th>
+                    <th scope="col">Reason</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for result in ([row] if row else candidates) %}
+                {% set item = result.product %}
+                {% set choice = suggestion if row else result.default %}
+                <tr>
+                    {% if not row %}
+                    <th scope="row"><a class="product-name" href="{{ reorder_url }}/{{ item.id }}">{{ item.name }}</a></th>
+                    {% endif %}
+                    <td class="number">{{ item.quantity | quantity(item.unit) }}</td>
+                    <td class="number">{{ item.min_stock | quantity(item.unit) }}</td>
+                    {{ supplier_cells(choice, item.unit) }}
+                    <td class="number">{{ result.demand.eligible_days }} / {{ history_days }}</td>
+                    {% if row %}
+                    <td class="number">{{ result.demand.sales_days }}</td>
+                    {% set average = result.demand.daily_average %}
+                    <td class="number">{{ average | quantity(item.unit) if average is not none else '—' }}</td>
+                    <td class="number">{{ choice.expected_demand | quantity(item.unit) if choice.expected_demand is not none else '—' }}</td>
+                    {% endif %}
+                    <td>{{ suggested_quantity(choice, item.unit) }}</td>
+                    <td>{{ choice.reason }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><p>No products currently need a reorder or manual review.</p></div>
+    {% endif %}
+</section>
+
+{% if row and suggestion.supplier %}
+{% set step = unit_steps[product.unit] %}
+{% set prefill = suggestion.quantity if suggestion.quantity and suggestion.quantity <= max_quantity else '' %}
+<section class="surface report-section" aria-labelledby="reorder-draft">
+    <div class="surface-heading"><h2 id="reorder-draft">Create draft purchase order</h2></div>
+    <form class="filters" method="post" action="{{ reorder_url }}/{{ product.id }}">
+        <input type="hidden" name="supplier_id" value="{{ suggestion.supplier.id }}">
+        <label>Order quantity ({{ product.unit }})
+            <input type="number" name="quantity" value="{{ entries.get('quantity', prefill) }}" min="{{ step }}"
+                max="{{ max_quantity }}" step="{{ step }}" required>
+        </label>
+        <label>Purchase cost per unit (PKR)
+            <input type="number" name="unit_cost" value="{{ entries.get('unit_cost', '') }}" min="0"
+                max="{{ max_cost }}" step="0.01" required>
+        </label>
+        <button class="button primary" type="submit">Create draft</button>
+    </form>
+</section>
+{% endif %}
+
+{% if overdue %}{{ exceptions('Overdue incoming orders', 'overdue-incoming', overdue) }}{% endif %}
+{% if undated %}{{ exceptions('Undated incoming orders', 'undated-incoming', undated) }}{% endif %}
+{% endblock %}

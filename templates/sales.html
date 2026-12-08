@@ -16,22 +16,38 @@
     <article class="metric"><span class="metric-label">Products sold</span><strong>{{ "{:,}".format(summary[2]) }}</strong></article>
 </section>
 <section class="surface" aria-labelledby="sales-heading">
-    <div class="surface-heading"><h2 id="sales-heading">Sales history</h2><span class="result-count">Pakistan time</span></div>
+    <div class="surface-heading"><h2 id="sales-heading">Sales History</h2><span class="result-count">Pakistan time</span></div>
     {% if results.items %}
     <div class="table-scroll" tabindex="0" aria-label="Sales history table">
         <table>
             <thead>
-                <tr><th scope="col">Sale</th><th scope="col">Product</th><th scope="col" class="number">Quantity</th><th scope="col" class="number">Unit price</th><th scope="col" class="number">Total</th><th scope="col">Sold at (PKT)</th></tr>
+                <tr><th scope="col">Sale</th><th scope="col">Product</th><th scope="col" class="number">Quantity</th><th scope="col" class="number">Unit price</th><th scope="col" class="number">Total</th><th scope="col" class="number">Refunded</th><th scope="col">Sold at (PKT)</th><th scope="col">Returns</th></tr>
             </thead>
             <tbody>
                 {% for sale in results.items %}
                 <tr>
                     <th scope="row">#{{ sale.id }}</th>
                     <td><a class="product-name" data-panel-link href="/admin/products?action=view&amp;id={{ sale.product_id }}">{{ sale.name }}</a><span class="product-id">#{{ sale.product_id }}</span></td>
-                    <td class="number">{{ sale.quantity | quantity(sale.unit) }}</td>
-                    <td class="number">{{ sale.unit_price | money }} <span class="unit-price">/ {{ sale.unit }}</span></td>
-                    <td class="number stock-number">{{ sale.total | money }}</td>
+                    <td class="number">{{ sale.quantity | quantity(sale.unit) if sale.unit else sale.quantity }}</td>
+                    <td class="number">
+                        {% if sale.total is not none %}
+                        {{ sale.unit_price | money }} {% if sale.unit %}<span class="unit-price">/ {{ sale.unit }}</span>{% endif %}
+                        {% else %}—{% endif %}
+                    </td>
+                    <td class="number stock-number">{{ sale.total | money if sale.total is not none else '—' }}</td>
+                    <td class="number">{{ sale.refunded | money }}</td>
                     <td>{{ sale.sold_at.strftime('%d %b %Y, %H:%M') }}</td>
+                    <td>
+                        {% if sale.review_details %}
+                        <a class="row-button" href="/admin/sales/{{ sale.id }}/return">Review sale</a>
+                        <span class="product-id">{{ sale.review_details | join('. ') | capitalize }}.</span>
+                        {% elif sale.returnable > 0 %}
+                        <a class="row-button" href="/admin/sales/{{ sale.id }}/return">Return</a>
+                        {% if sale.returned %}<span class="product-id">{{ sale.returned | quantity(sale.unit) }} returned</span>{% endif %}
+                        {% else %}
+                        <a class="row-button" href="/admin/sales/{{ sale.id }}/return">View returns</a>
+                        {% endif %}
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>

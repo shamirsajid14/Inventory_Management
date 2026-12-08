@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from models import UNIT_STEPS, get_sales_report_rows
+from models import PAISA, UNIT_STEPS, get_sales_report_rows
 
 
 def report_dates(start, end):
@@ -22,25 +22,82 @@ def report_dates(start, end):
 class Totals:
     sales: int = 0
     revenue: Decimal = Decimal(0)
+    refunds: Decimal = Decimal(0)
+    known_cogs: Decimal = Decimal(0)
     missing: int = 0
+    unknown_sales: int = 0
+    unknown_returns: int = 0
     quantities: dict = field(default_factory=lambda: dict.fromkeys(UNIT_STEPS, Decimal(0)))
+    unknown_sold: dict = field(default_factory=lambda: dict.fromkeys(UNIT_STEPS, Decimal(0)))
+    unknown_restocked: dict = field(default_factory=lambda: dict.fromkeys(UNIT_STEPS, Decimal(0)))
+    covered_events: int = 0
+    covered_revenue: Decimal = Decimal(0)
+    covered_cogs: Decimal = Decimal(0)
 
-    def add(self, unit, count, quantity, revenue, missing):
-        self.sales += count
-        self.revenue += revenue
-        self.missing += missing
-        self.quantities[unit] += quantity
+    @property
+    def net_sales(self):
+        return self.revenue - self.refunds
+
+    @property
+    def profit_status(self):
+        if self.missing or self.unknown_sales or self.unknown_returns:
+            return "Partial" if self.covered_events else "Unavailable"
+        return "Complete"
+
+    @property
+    def gross_profit(self):
+        if self.profit_status == "Unavailable":
+            return None
+        return self.covered_revenue.quantize(PAISA) - self.covered_cogs.quantize(PAISA)
+
+    def add(self, unit, quantity, price, refund, condition, costed, cost):
+        if refund is None:
+            self.sales += 1
+            self.quantities[unit] += quantity
+            self.known_cogs += cost
+            if costed < quantity:
+                self.unknown_sales += 1
+                self.unknown_sold[unit] += quantity - costed
+            if price is None or not price.is_finite():
+                self.missing += 1
+                return
+            revenue = (quantity * price).quantize(PAISA)
+            self.revenue += revenue
+            if costed:
+                self.covered_events += 1
+                self.covered_revenue += revenue * costed / quantity
+                self.covered_cogs += cost
+            return
+
+        self.refunds += refund
+        if condition == "damaged":
+            self.covered_events += 1
+            self.covered_revenue -= refund
+            return
+        self.known_cogs -= cost
+        if costed < quantity:
+            self.unknown_returns += 1
+            self.unknown_restocked[unit] += quantity - costed
+        if costed:
+            self.covered_events += 1
+            self.covered_revenue -= refund * costed / quantity
+            self.covered_cogs -= cost
 
 
 def build_report(start, end):
     daily, products, total = {}, {}, Totals()
-    for day, product_id, name, unit, count, quantity, revenue, missing in get_sales_report_rows(start, end):
+    for day, product_id, name, *event in get_sales_report_rows(start, end):
         if day not in daily:
             daily[day] = Totals()
-        daily[day].add(unit, count, quantity, revenue, missing)
-        total.add(unit, count, quantity, revenue, missing)
-        if count > missing:
-            key = (product_id, name)
-            products[key] = products.get(key, Decimal(0)) + revenue
-    top = sorted(products.items(), key=lambda item: (-item[1], item[0][1], item[0][0]))[:10]
-    return daily, top, total
+        key = (product_id, name)
+        if key not in products:
+            products[key] = Totals()
+        daily[day].add(*event)
+        products[key].add(*event)
+        total.add(*event)
+    by_product = sorted(products.items(), key=lambda item: (item[0][1].casefold(), item[0][0]))
+    top = sorted(
+        ((key, sums.revenue) for key, sums in by_product if sums.sales > sums.missing),
+        key=lambda item: (-item[1], item[0][1], item[0][0]),
+    )[:10]
+    return daily, by_product, top, total

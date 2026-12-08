@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,10 +10,15 @@ import models
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PRE_FIFO_SCRIPTS = (
+    "schema.sql", "categories.sql", "migrations/001_stock_movements.sql",
+    "migrations/002_suppliers.sql", "migrations/003_purchase_orders.sql", "migrations/004_sales_returns.sql",
+)
+FIFO_MIGRATION = "migrations/005_fifo_costs.sql"
 
 
-@pytest.fixture(scope="session")
-def test_database():
+@contextmanager
+def disposable_database(scripts):
     name = f"inventory_test_{uuid4().hex}"
     identifier = sql.Identifier(name)
     with connect_db(dbname="postgres", autocommit=True) as maintenance:
@@ -27,7 +33,7 @@ def test_database():
 
         with connect() as connection:
             connection.autocommit = True
-            for script in ("schema.sql", "categories.sql", "migrations/001_stock_movements.sql"):
+            for script in scripts:
                 connection.execute((ROOT / script).read_text(encoding="utf-8"))
         yield connect
     finally:
@@ -35,8 +41,28 @@ def test_database():
             maintenance.execute(sql.SQL("DROP DATABASE {}").format(identifier))
 
 
+@pytest.fixture(scope="session")
+def test_database():
+    with disposable_database((*PRE_FIFO_SCRIPTS, FIFO_MIGRATION)) as connect:
+        yield connect
+
+
+@pytest.fixture
+def fifo_upgrade_database(monkeypatch):
+    with disposable_database(PRE_FIFO_SCRIPTS) as connect:
+        monkeypatch.setattr(models, "connect_db", connect)
+        yield connect, (ROOT / FIFO_MIGRATION).read_text(encoding="utf-8")
+
+
 @pytest.fixture(autouse=True)
 def isolated_inventory(test_database, monkeypatch):
     monkeypatch.setattr(models, "connect_db", test_database)
     with test_database() as connection:
-        connection.execute("TRUNCATE stock_movements, sales, products, categories RESTART IDENTITY")
+        connection.execute(
+            """
+            TRUNCATE purchase_delivery_items, purchase_deliveries, purchase_order_items, purchase_orders,
+                     product_suppliers, suppliers, stock_movements, sale_returns, sales, products, categories,
+                     inventory_cost_layers, sale_cost_allocations, return_cost_allocations
+            RESTART IDENTITY
+            """
+        )

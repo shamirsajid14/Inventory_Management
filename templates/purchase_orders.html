@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <h1>Purchase Orders</h1>
+    <a class="button primary" href="{{ purchase_url }}/new">New purchase order</a>
+</header>
+
+<section class="surface" aria-label="Purchase orders">
+    {% if orders %}
+    <div class="table-scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">Order</th>
+                    <th scope="col">Supplier</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Expected delivery</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for order in orders %}
+                <tr>
+                    <th scope="row"><a class="product-name" href="{{ purchase_url }}/{{ order.id }}">Order #{{ order.id }}</a></th>
+                    <td>{{ order.supplier_name }}</td>
+                    <td><span class="badge regular">{{ statuses[order.status] }}</span></td>
+                    <td>{{ order.expected_delivery_date or '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><p>No purchase orders yet.</p></div>
+    {% endif %}
+</section>
+{% endblock %}

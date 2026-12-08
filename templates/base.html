@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en">
+
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,6 +8,7 @@
     <link rel="stylesheet" href="{{ url_for('static', path='/admin.css') }}">
     <script defer src="{{ url_for('static', path='/admin.js') }}"></script>
 </head>
+
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <aside class="sidebar">
@@ -16,10 +18,15 @@
         </a>
         <nav class="navigation" aria-label="Main navigation">
             {% for title, path, glyph in [
-                ('Dashboard', '/admin', 'dashboard'), ('Products', '/admin/products', 'products'),
-                ('Stock', '/admin/stock', 'stock'), ('Sales', '/admin/sales', 'sales')
+            ('Dashboard', '/admin', 'dashboard'),
+            ('Products', '/admin/products', 'products'),
+            ('Stock', '/admin/stock', 'stock'),
+            ('Sales', '/admin/sales', 'sales'),
+            ('Suppliers', '/admin/suppliers', 'products'),
+            ('Purchase Orders', '/admin/purchase-orders', 'stock'),
+            ('Reorder Suggestions', '/admin/reorder-suggestions', 'stock')
             ] %}
-            <a href="{{ path }}" {% if title == section %}aria-current="page"{% endif %}>
+            <a href="{{ path }}" {% if title==section %}aria-current="page" {% endif %}>
                 <span class="nav-icon icon-{{ glyph }}" aria-hidden="true"></span>{{ title }}
             </a>
             {% endfor %}
@@ -37,4 +44,5 @@
     </main>
     <div id="panel-root">{% if action %}{% include 'product_panel.html' %}{% endif %}</div>
 </body>
+
 </html>

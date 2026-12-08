@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <header class="page-header">
-    <div><h1>Sales Reports</h1><p>Date ranges use Pakistan time (Asia/Karachi).</p></div>
+    <div><h1>Sales Reports</h1><p>Sales count on the sale date and refunds count on the return date, in Pakistan time.</p></div>
     <div class="page-actions">
         {% if export_url %}<a class="button primary" href="{{ export_url }}">Export CSV</a>{% endif %}
         <a class="button secondary" href="/admin/sales">Sales history</a>
@@ -16,32 +16,81 @@
     {% if report_error %}<p class="form-error" role="alert">{{ report_error }}</p>{% endif %}
 </section>
 {% if total is defined %}
+{% macro profit_headings() %}
+    <th scope="col">Gross sales (PKR)</th><th scope="col">Refunds (PKR)</th>
+    <th scope="col">Net sales (PKR)</th><th scope="col">Known COGS (PKR)</th>
+    <th scope="col">Gross profit (PKR)</th><th scope="col">Profit status</th>
+{% endmacro %}
+{% macro profit_cells(summary) %}
+    <td>{{ summary.revenue | money }}</td><td>{{ summary.refunds | money }}</td>
+    <td>{{ summary.net_sales | money }}</td><td>{{ summary.known_cogs | money }}</td>
+    {% set profit = summary.gross_profit %}
+    <td>{{ profit | money if profit is not none else 'Unavailable' }}</td><td>{{ summary.profit_status }}</td>
+{% endmacro %}
 <section class="metrics report-section" aria-label="Sales report totals">
     <article class="metric"><span class="metric-label">Recorded sales</span><strong>{{ total.sales }}</strong></article>
-    <article class="metric metric-value"><span class="metric-label">Known revenue</span><strong>{{ total.revenue | money }}</strong></article>
     <article class="metric"><span class="metric-label">Quantity sold by unit</span>
         {% for unit, amount in total.quantities.items() %}<span>{{ amount | quantity(unit) }}</span>{% endfor %}
     </article>
+    <article class="metric"><span class="metric-label">Gross profit</span>
+        {% set profit = total.gross_profit %}
+        <strong>{{ profit | money if profit is not none else 'Unavailable' }}</strong>
+        {% if total.profit_status == 'Partial' %}<span>Partial</span>{% endif %}
+    </article>
 </section>
 {% if total.missing %}
-<p class="notification" role="status">{{ total.missing }} sale(s) lack a recorded price. Sale counts include them. Revenue includes sales with a recorded price.</p>
+<p class="notification" role="status">{{ total.missing }} sale(s) lack a recorded price or have an invalid one. Gross sales include recorded, valid prices.</p>
+{% endif %}
+{% if total.unknown_sales %}
+<p class="notification" role="status">{{ total.unknown_sales }} sale(s) include stock with unknown cost.
+    Unknown-cost quantity sold:
+    {% for unit, amount in total.unknown_sold.items() if amount %}{{ amount | quantity(unit) }}{{ ', ' if not loop.last else '.' }}{% endfor %}
+</p>
+{% endif %}
+{% if total.unknown_returns %}
+<p class="notification" role="status">{{ total.unknown_returns }} resellable return(s) include stock with unknown cost.
+    Unknown-cost quantity restocked:
+    {% for unit, amount in total.unknown_restocked.items() if amount %}{{ amount | quantity(unit) }}{{ ', ' if not loop.last else '.' }}{% endfor %}
+</p>
+{% endif %}
+{% if total.profit_status != 'Complete' %}
+<p>Partial profit covers sales quantities with a valid price and known cost, the matching portions of resellable refunds, and all damaged-item refunds. When none of the activity can be valued, profit is unavailable.</p>
 {% endif %}
 <section class="surface report-section">
-    <div class="surface-heading"><h2>Daily revenue</h2></div>
-    {% if daily %}
-    <div class="table-scroll" tabindex="0" aria-label="Daily revenue">
+    <div class="surface-heading"><h2>Daily sales and gross profit</h2></div>
+    <div class="table-scroll" tabindex="0" aria-label="Daily sales and gross profit">
         <table>
-            <thead><tr><th scope="col">Date</th><th scope="col">Sales</th><th scope="col">Known revenue</th><th scope="col">Kg sold</th><th scope="col">Dozen sold</th><th scope="col">Pieces sold</th></tr></thead>
+            <thead><tr><th scope="col">Date</th><th scope="col">Sales</th>{{ profit_headings() }}
+                <th scope="col">Kg sold</th><th scope="col">Dozen sold</th><th scope="col">Pieces sold</th></tr></thead>
             <tbody>
                 {% for day, summary in daily.items() %}
-                <tr><th scope="row">{{ day.isoformat() }}</th><td>{{ summary.sales }}</td><td>{{ summary.revenue | money }}</td>
+                <tr><th scope="row">{{ day.isoformat() }}</th><td>{{ summary.sales }}</td>{{ profit_cells(summary) }}
                     {% for unit, amount in summary.quantities.items() %}<td>{{ amount | quantity(unit) }}</td>{% endfor %}
                 </tr>
                 {% endfor %}
             </tbody>
+            <tfoot><tr><th scope="row">Total</th><td>{{ total.sales }}</td>{{ profit_cells(total) }}
+                {% for unit, amount in total.quantities.items() %}<td>{{ amount | quantity(unit) }}</td>{% endfor %}
+            </tr></tfoot>
         </table>
     </div>
-    {% else %}<div class="empty"><p>No sales in this date range.</p></div>{% endif %}
+    {% if not daily %}<div class="empty"><p>No sales or refunds in this date range.</p></div>{% endif %}
+</section>
+<section class="surface report-section">
+    <div class="surface-heading"><h2>Sales and gross profit by product</h2></div>
+    {% if products %}
+    <div class="table-scroll" tabindex="0" aria-label="Sales and gross profit by product">
+        <table>
+            <thead><tr><th scope="col">Product</th>{{ profit_headings() }}
+                <th scope="col">Sales with unknown cost</th><th scope="col">Resellable returns with unknown cost</th></tr></thead>
+            <tbody>{% for (product_id, name), summary in products %}
+                <tr><th scope="row"><a class="product-name" data-panel-link href="/admin/products?action=view&amp;id={{ product_id }}">{{ name }}</a></th>
+                    {{ profit_cells(summary) }}<td>{{ summary.unknown_sales }}</td><td>{{ summary.unknown_returns }}</td>
+                </tr>
+            {% endfor %}</tbody>
+        </table>
+    </div>
+    {% else %}<div class="empty"><p>Product totals appear when there are sales or refunds.</p></div>{% endif %}
 </section>
 <section class="surface report-section">
     <div class="surface-heading"><h2>Top products by revenue</h2></div>

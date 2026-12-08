@@ -1,0 +1,114 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set return_url = '/admin/sales/' ~ sale.id ~ '/return' %}
+<header class="page-header">
+    <div>
+        <h1>Returns for sale #{{ sale.id }}</h1>
+        <p>{{ sale.name }} · {{ sale.sold_at.strftime('%d %b %Y, %H:%M') }} PKT</p>
+    </div>
+    <a class="button secondary" href="/admin/sales">Back to Sales History</a>
+</header>
+
+<section class="metrics" aria-label="Original sale and returns">
+    <article class="metric">
+        <span class="metric-label">Quantity sold</span>
+        <strong>{{ sale.quantity | quantity(sale.unit) if sale.unit else sale.quantity }}</strong>
+        <span class="metric-caption">
+            {% if sale.total is not none %}
+            {{ sale.unit_price | money }} {% if sale.unit %}/ {{ sale.unit }}{% endif %}
+            · Sale total {{ sale.total | money }}
+            {% else %}Original price unavailable{% endif %}
+        </span>
+    </article>
+    <article class="metric">
+        <span class="metric-label">Already returned</span>
+        <strong>{{ sale.returned | quantity(sale.unit) if sale.unit else sale.returned }}</strong>
+        <span class="metric-caption">Total refunded {{ sale.refunded | money }}</span>
+    </article>
+    <article class="metric">
+        <span class="metric-label">Still returnable</span>
+        <strong>{{ sale.returnable | quantity(sale.unit) if sale.unit else sale.returnable }}</strong>
+    </article>
+</section>
+
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+{% if sale.review_details %}
+<section class="surface report-section" aria-labelledby="sale-review">
+    <div class="surface-heading"><h2 id="sale-review">Review required before refund</h2></div>
+    <ul class="drawer-content">
+        {% for detail in sale.review_details %}<li>{{ detail | capitalize }}.</li>{% endfor %}
+    </ul>
+</section>
+{% elif quote %}
+<section class="surface report-section" aria-labelledby="refund-preview">
+    <div class="surface-heading"><h2 id="refund-preview">Refund preview</h2></div>
+    <div class="filters">
+        <p>{{ quote.quantity | quantity(sale.unit) }} · {{ conditions[quote.condition] }}</p>
+        <p><strong>{{ quote.refund | money }} refund</strong></p>
+        <p>Stock added {{ (quote.quantity if quote.condition == 'resellable' else 0) | quantity(sale.unit) }}</p>
+        <p>{{ quote.reason }}</p>
+    </div>
+    <form class="filters" action="{{ return_url }}" method="post">
+        <input type="hidden" name="request_id" value="{{ entries.request_id }}">
+        <input type="hidden" name="quantity" value="{{ quote.quantity }}">
+        <input type="hidden" name="condition" value="{{ quote.condition }}">
+        <input type="hidden" name="reason" value="{{ quote.reason }}">
+        <input type="hidden" name="expected_refund" value="{{ '{:.2f}'.format(quote.refund) }}">
+        <button class="button secondary" type="submit" name="intent" value="edit">Edit return</button>
+        <button class="button primary" type="submit" name="intent" value="confirm">Confirm return</button>
+    </form>
+</section>
+{% elif sale.returnable > 0 %}
+<section class="surface report-section" aria-labelledby="record-return">
+    <div class="surface-heading"><h2 id="record-return">Return items</h2></div>
+    {% set step = unit_steps[sale.unit] %}
+    <form class="filters" action="{{ return_url }}" method="post">
+        <input type="hidden" name="request_id" value="{{ entries.request_id }}">
+        <label>Return quantity ({{ sale.unit }})
+            <input type="number" name="quantity" value="{{ entries.get('quantity', '') }}" min="{{ step }}"
+                max="{{ sale.returnable }}" step="{{ step }}" inputmode="decimal" required
+                {% if error and error.field == 'quantity' %}aria-invalid="true"{% endif %}>
+        </label>
+        <label>Condition
+            <select name="condition" required {% if error and error.field == 'condition' %}aria-invalid="true"{% endif %}>
+                <option value="">Choose condition</option>
+                {% for key, label in conditions.items() %}
+                <option value="{{ key }}" {% if entries.get('condition') == key %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Reason
+            <input name="reason" value="{{ entries.get('reason', '') }}" maxlength="250" required
+                {% if error and error.field == 'reason' %}aria-invalid="true"{% endif %}>
+        </label>
+        <button class="button primary" type="submit" name="intent" value="preview">Preview refund</button>
+    </form>
+</section>
+{% endif %}
+
+<section class="surface report-section" aria-labelledby="return-history">
+    <div class="surface-heading"><h2 id="return-history">Return history</h2></div>
+    {% if returns %}
+    <div class="table-scroll" tabindex="0" aria-labelledby="return-history">
+        <table>
+            <thead>
+                <tr><th scope="col">Return</th><th scope="col">Returned at (PKT)</th><th scope="col" class="number">Quantity</th>
+                    <th scope="col">Condition</th><th scope="col">Reason</th><th scope="col" class="number">Refund</th></tr>
+            </thead>
+            <tbody>
+                {% for entry in returns %}
+                <tr>
+                    <th scope="row">#{{ entry.id }}</th><td>{{ entry.returned_at.strftime('%d %b %Y, %H:%M') }}</td>
+                    <td class="number">{{ entry.quantity | quantity(entry.unit) }}</td><td>{{ conditions[entry.condition] }}</td>
+                    <td>{{ entry.reason }}</td><td class="number">{{ entry.refund | money }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><p>No returns recorded for this sale.</p></div>
+    {% endif %}
+</section>
+{% endblock %}

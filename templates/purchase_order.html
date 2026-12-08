@@ -1,0 +1,175 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set order_url = purchase_url ~ '/' ~ order.id if order else purchase_url ~ '/new' %}
+{% set listed_ids = items | map(attribute='product_id') | list %}
+<header class="page-header">
+    <div>
+        <h1>{{ 'Purchase order #' ~ order.id if order else 'New purchase order' }}</h1>
+        {% if order %}<p>{{ order.supplier_name }} · {{ statuses[order.status] }}</p>{% endif %}
+        {% if order and not draft %}
+        <p>Expected delivery {{ order.expected_delivery_date or '—' }}</p>
+        {% endif %}
+    </div>
+    <a class="button secondary" href="{{ purchase_url }}">Back to purchase orders</a>
+</header>
+
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+{% if draft or not order %}
+<section class="surface report-section" aria-labelledby="order-details">
+    <div class="surface-heading"><h2 id="order-details">Order details</h2></div>
+    {% if suppliers %}
+    {% set selected_supplier = entries.get('supplier_id', order.supplier_id if order else '') | string %}
+    <form class="filters" action="{{ order_url }}" method="post">
+        <input type="hidden" name="intent" value="save">
+        <label>Supplier
+            <select name="supplier_id" required>
+                <option value="">Choose an active supplier</option>
+                {% for supplier in suppliers %}
+                <option value="{{ supplier.id }}" {% if selected_supplier == supplier.id | string %}selected{% endif %}>
+                    {{ supplier.name }} (#{{ supplier.id }})
+                </option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Expected delivery date
+            <input type="date" name="expected_delivery_date"
+                value="{{ entries.get('expected_delivery_date', (order.expected_delivery_date or '') if order else '') }}">
+        </label>
+        <button type="submit" class="button primary">{{ 'Save details' if order else 'Create draft' }}</button>
+    </form>
+    {% else %}
+    <div class="empty"><p>Add or activate a supplier in <a href="/admin/suppliers">Suppliers</a> before saving the order.</p></div>
+    {% endif %}
+</section>
+{% endif %}
+
+{% if order %}
+<section class="surface report-section" aria-labelledby="order-items">
+    <div class="surface-heading"><h2 id="order-items">Order items</h2></div>
+    {% if receiving %}
+    <form id="receive-delivery" action="{{ order_url }}/receive" method="post">
+        <input type="hidden" name="request_id" value="{{ request_id }}">
+    </form>
+    {% endif %}
+    {% if items %}
+    <div class="table-scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">Product</th>
+                    <th scope="col" class="number">Ordered</th>
+                    {% if not draft %}
+                    <th scope="col" class="number">Received</th>
+                    <th scope="col" class="number">Outstanding</th>
+                    {% endif %}
+                    <th scope="col" class="number">Unit cost</th>
+                    <th scope="col" class="number">Line total</th>
+                    {% if draft %}<th scope="col">Actions</th>{% endif %}
+                    {% if receiving %}<th scope="col">This delivery</th>{% endif %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in items %}
+                {% set item_form = 'item-' ~ item.product_id %}
+                {% set amount_field = 'received_' ~ item.product_id %}
+                {% set editing = entries.get('product_id') == item.product_id | string %}
+                <tr>
+                    <th scope="row">{{ item.name }} <span class="product-id">#{{ item.product_id }} · {{ item.unit }}</span></th>
+                    {% if draft %}
+                    <td>
+                        <input type="number" name="quantity" form="{{ item_form }}" aria-label="Ordered quantity for {{ item.name }}"
+                            min="{{ unit_steps[item.unit] }}" step="{{ unit_steps[item.unit] }}" max="9999999999.999"
+                            value="{{ entries.get('quantity', item.ordered) if editing else item.ordered }}" required>
+                    </td>
+                    <td>
+                        <input type="number" name="unit_cost" form="{{ item_form }}" aria-label="Unit cost in PKR for {{ item.name }}"
+                            min="0" step="0.01" max="99999999.99"
+                            value="{{ entries.get('unit_cost', item.unit_cost) if editing else item.unit_cost }}" required>
+                    </td>
+                    {% else %}
+                    <td class="number">{{ item.ordered | quantity(item.unit) }}</td>
+                    <td class="number">{{ item.received | quantity(item.unit) }}</td>
+                    <td class="number">{{ item.outstanding | quantity(item.unit) }}</td>
+                    <td class="number">{{ item.unit_cost | money }}</td>
+                    {% endif %}
+                    <td class="number">{{ item.total | money }}</td>
+                    {% if draft %}
+                    <td>
+                        <form id="{{ item_form }}" class="row-actions" action="{{ order_url }}" method="post">
+                            <input type="hidden" name="product_id" value="{{ item.product_id }}">
+                            <button type="submit" name="intent" value="save-item" class="row-button">Save</button>
+                            <button type="submit" name="intent" value="remove-item" class="row-button" formnovalidate>Remove</button>
+                        </form>
+                    </td>
+                    {% endif %}
+                    {% if receiving %}
+                    <td>
+                        {% if item.outstanding > 0 %}
+                        <input type="number" name="{{ amount_field }}" form="receive-delivery"
+                            aria-label="Quantity received for {{ item.name }} in {{ item.unit }}"
+                            min="0" max="{{ item.outstanding }}" step="{{ unit_steps[item.unit] }}"
+                            value="{{ entries.get(amount_field, '') }}">
+                        {% else %}—{% endif %}
+                    </td>
+                    {% endif %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><p>No items on this order.</p></div>
+    {% endif %}
+    <div class="surface-heading">
+        <strong>Order total (PKR) {{ total | money }}</strong>
+        {% if receiving %}
+        <button type="submit" form="receive-delivery" class="button primary">Record delivery</button>
+        {% endif %}
+    </div>
+</section>
+
+{% if draft %}
+{% set available_products = products | rejectattr('id', 'in', listed_ids) | list %}
+{% if available_products %}
+<section class="surface report-section" aria-labelledby="add-order-item">
+    <div class="surface-heading"><h2 id="add-order-item">Add item</h2></div>
+    {% set adding = entries.get('product_id') not in listed_ids | map('string') | list %}
+    <form class="filters" action="{{ order_url }}" method="post">
+        <input type="hidden" name="intent" value="save-item">
+        <label>Product
+            <select name="product_id" required>
+                <option value="">Choose a linked product</option>
+                {% for product in available_products %}
+                <option value="{{ product.id }}" {% if entries.get('product_id') == product.id | string %}selected{% endif %}>
+                    {{ product.name }} (#{{ product.id }}) · {{ product.unit or 'piece' }}
+                </option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Quantity ordered
+            <input type="number" name="quantity" min="0.001" step="0.001" max="9999999999.999"
+                value="{{ entries.get('quantity', '') if adding else '' }}" required>
+        </label>
+        <label>Purchase cost per unit (PKR)
+            <input type="number" name="unit_cost" min="0" step="0.01" max="99999999.99"
+                value="{{ entries.get('unit_cost', '') if adding else '' }}" required>
+        </label>
+        <button type="submit" class="button secondary">Add item</button>
+    </form>
+</section>
+{% elif not products %}
+<p class="report-section">Link products to this supplier in <a href="/admin/suppliers/{{ order.supplier_id }}/edit">Suppliers</a>.</p>
+{% endif %}
+{% endif %}
+
+{% if draft or order.status == 'ordered' %}
+<form class="filter-controls report-section" action="{{ order_url }}" method="post">
+    {% if draft %}
+    <button type="submit" name="intent" value="confirm" class="button primary" {% if not items %}disabled{% endif %}>Confirm order</button>
+    {% endif %}
+    <button type="submit" name="intent" value="cancel" class="button danger-outline">Cancel order</button>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

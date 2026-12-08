@@ -1,16 +1,20 @@
+from re import search
 import csv
 from dataclasses import dataclass
+from datetime import date, datetime
 from io import StringIO
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode
 from uuid import UUID, uuid4
-
+from psycopg.errors import ForeignKeyViolation
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import models
+from models import add_supplier, list_suppliers
+import reorder
 from reports import build_report, report_dates
 
 
@@ -30,6 +34,14 @@ ACTION_LABELS = {
     "new": "Add product", "add-category": "Add category", "view": "Product details", "edit": "Edit product",
     "add-stock": "Add stock", "remove-stock": "Remove stock", "sale": "Record sale",
     "delete": "Delete product", "history": "Stock History", "restock": "Restock",
+}
+
+
+PURCHASE_ORDERS = "/admin/purchase-orders"
+REORDER_URL = "/admin/reorder-suggestions"
+PURCHASE_STATUSES = {
+    "draft": "Draft", "ordered": "Ordered", "partially_received": "Partially received",
+    "received": "Received", "cancelled": "Cancelled",
 }
 
 
@@ -82,6 +94,27 @@ def render(request, template, context, status=200):
 def home():
     return RedirectResponse(url="/admin")
 
+
+@app.get("/admin/suppliers", response_class=HTMLResponse)
+def suppliers_page(request: Request,q:str =""):
+    search =q.strip()[:150]
+    return render(request,"suppliers.html",{
+        "section":"suppliers",
+        "suppliers":list_suppliers(search),
+        "search":search,
+    })
+@app.get("/admin/suppliers/{supplier_id}/edit", response_class=HTMLResponse)
+def edit_supplier_page(request: Request, supplier_id: int):
+    supplier = models.get_supplier(supplier_id)
+    if supplier is None:
+        raise HTTPException(status_code=404, detail="Supplier not found.")
+
+    return render(request, "supplier_edit.html", {
+        "section": "Suppliers",
+        "supplier": supplier,
+        "linked_products": models.list_supplier_products(supplier_id),
+        "product_options": models.get_products(),
+    })
 
 @app.get("/api/products")
 def list_products():
@@ -166,7 +199,7 @@ def products_page(request: Request):
     return render_products(request, filters, product_context(request, filters))
 
 
-async def read_form(request: Request):
+async def _read_form(request: Request, *, max_bytes, max_fields):
     origin = request.headers.get("origin")
     expected_origin = f"{request.url.scheme}://{request.url.netloc}"
     if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin != expected_origin):
@@ -176,12 +209,292 @@ async def read_form(request: Request):
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > 8192:
+        if len(body) > max_bytes:
             raise HTTPException(413, "The submitted form is too large.")
     try:
-        return dict(parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=12))
+        return dict(parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=max_fields))
     except (UnicodeError, ValueError):
         raise HTTPException(400, "The submitted form could not be read.") from None
+
+
+async def read_form(request: Request):
+    return await _read_form(request, max_bytes=8192, max_fields=12)
+
+
+async def read_delivery_form(request: Request):
+    return await _read_form(request, max_bytes=256 * 1024, max_fields=10_000)
+
+
+def read_supplier_fields(entries):
+    field_limits = {"name": 150, "contact_name": 150, "phone": 40, "email": 254}
+    values = {field: entries.get(field, "").strip() for field in field_limits}
+    values["lead_time_days"] = entries.get("lead_time_days", "").strip()
+
+    if not values["name"]:
+        return values, {}, "Supplier name is required."
+
+    for field, limit in field_limits.items():
+        if len(values[field]) > limit:
+            label = "Supplier name" if field == "name" else field.replace("_", " ").capitalize()
+            return values, {}, f"{label} must be {limit} characters or fewer."
+
+    lead_time = None
+    if values["lead_time_days"]:
+        try:
+            lead_time = int(values["lead_time_days"])
+            if not 0 <= lead_time <= 2_147_483_647:
+                raise ValueError
+        except ValueError:
+            return values, {}, "Enter a valid whole number of days, 0 or higher."
+
+    details = {
+        "name": values["name"],
+        "contact_name": values["contact_name"] or None,
+        "phone": values["phone"] or None,
+        "email": values["email"] or None,
+        "lead_time_days": lead_time,
+    }
+    return values, details, None
+
+
+@app.post("/admin/suppliers", response_class=HTMLResponse)
+def create_supplier(request: Request, entries: dict = Depends(read_form)):
+    values, details, error = read_supplier_fields(entries)
+
+    if error:
+        return render(request, "suppliers.html", {
+            "section": "Suppliers",
+            "suppliers": list_suppliers(),
+            "form_values": values,
+            "form_error": error,
+        }, status=422)
+
+    add_supplier(**details)
+    return RedirectResponse(url="/admin/suppliers", status_code=303)
+
+
+@app.post("/admin/suppliers/{supplier_id}/edit", response_class=HTMLResponse)
+def save_supplier(request: Request, supplier_id: int, entries: dict = Depends(read_form)):
+    values, details, error = read_supplier_fields(entries)
+    is_active = entries.get("is_active") == "1"
+
+    if error:
+        supplier = models.get_supplier(supplier_id)
+        if supplier is None:
+            raise HTTPException(status_code=404, detail="Supplier not found.")
+
+        values["is_active"] = is_active
+        return render(request, "supplier_edit.html", {
+            "section": "Suppliers",
+            "supplier": supplier,
+            "linked_products": models.list_supplier_products(supplier_id),
+            "product_options": models.get_products(),
+            "form_values": values,
+            "form_error": error,
+        }, status=422)
+
+    if not models.update_supplier(supplier_id, **details, is_active=is_active):
+        raise HTTPException(status_code=404, detail="Supplier not found.")
+
+    return RedirectResponse(url="/admin/suppliers", status_code=303)
+
+@app.post("/admin/suppliers/{supplier_id}/products")
+def link_supplier_product(
+    supplier_id: int,
+    entries: dict = Depends(read_form),
+):
+    raw_product_id = entries.get("product_id", "").strip()
+    if (
+        not raw_product_id.isascii()
+        or not raw_product_id.isdecimal()
+        or len(raw_product_id) > 10
+        or not 1 <= int(raw_product_id) <= 2_147_483_647
+    ):
+        raise HTTPException(status_code=422, detail="Choose a valid product.")
+
+    if not 1 <= supplier_id <= 2_147_483_647:
+        raise HTTPException(status_code=404, detail="Supplier not found.")
+
+    try:
+        models.link_product_to_supplier(int(raw_product_id), supplier_id)
+    except ForeignKeyViolation:
+        raise HTTPException(
+            status_code=404,
+            detail="The supplier or product no longer exists.",
+        ) from None
+
+    return RedirectResponse(
+        url=f"/admin/suppliers/{supplier_id}/edit",
+        status_code=303,
+    )
+
+def purchase_id(raw, label):
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 10 or not 1 <= int(raw) <= 2_147_483_647:
+        raise models.InventoryError(f"Choose a valid {label}.")
+    return int(raw)
+
+
+def save_order_details(entries, order_id=None):
+    supplier_id = purchase_id(entries.get("supplier_id", ""), "supplier")
+    raw_date = entries.get("expected_delivery_date", "").strip()
+    try:
+        expected_date = date.fromisoformat(raw_date) if raw_date else None
+    except ValueError:
+        raise models.InventoryError("Enter a valid expected delivery date.") from None
+    return models.save_purchase_order(supplier_id, expected_date, order_id=order_id)
+
+
+def render_purchase_order(request, order_id=None, *, entries=None, error=None):
+    entries = entries or {}
+    order, items = None, []
+    if order_id is not None:
+        try:
+            order, items = models.get_purchase_order(order_id)
+        except models.InventoryError as missing:
+            raise HTTPException(missing.status, str(missing)) from None
+
+    draft = bool(order and order["status"] == "draft")
+    receiving = bool(order and order["status"] in {"ordered", "partially_received"})
+    return render(request, "purchase_order.html", {
+        "section": "Purchase Orders", "purchase_url": PURCHASE_ORDERS, "order": order, "items": items,
+        "statuses": PURCHASE_STATUSES, "draft": draft, "receiving": receiving,
+        "suppliers": [supplier for supplier in list_suppliers() if supplier["is_active"]] if draft or order is None else [],
+        "products": models.list_supplier_products(order["supplier_id"]) if draft else [],
+        "unit_steps": models.UNIT_STEPS, "total": sum(item.total for item in items),
+        "entries": entries, "error": error,
+        "request_id": (entries.get("request_id") or str(uuid4())) if receiving else None,
+        "notice": request.query_params.get("notice", "")[:250],
+    }, error.status if error else 200)
+
+
+def purchase_redirect(order_id, notice):
+    query = urlencode({"notice": notice})
+    return RedirectResponse(f"{PURCHASE_ORDERS}/{order_id}?{query}", status_code=303)
+
+
+@app.get(PURCHASE_ORDERS, response_class=HTMLResponse)
+def purchase_orders_page(request: Request):
+    return render(request, "purchase_orders.html", {
+        "section": "Purchase Orders", "purchase_url": PURCHASE_ORDERS,
+        "orders": models.list_purchase_orders(), "statuses": PURCHASE_STATUSES,
+    })
+
+
+@app.get(PURCHASE_ORDERS + "/new", response_class=HTMLResponse)
+def new_purchase_order(request: Request):
+    return render_purchase_order(request)
+
+
+@app.post(PURCHASE_ORDERS + "/new", response_class=HTMLResponse)
+def create_purchase_order(request: Request, entries: dict = Depends(read_form)):
+    try:
+        order_id = save_order_details(entries)
+    except models.InventoryError as error:
+        return render_purchase_order(request, entries=entries, error=error)
+    return purchase_redirect(order_id, "Purchase order draft created.")
+
+
+@app.get(PURCHASE_ORDERS + "/{order_id}", response_class=HTMLResponse)
+def purchase_order_page(request: Request, order_id: int):
+    return render_purchase_order(request, order_id)
+
+
+@app.post(PURCHASE_ORDERS + "/{order_id}", response_class=HTMLResponse)
+def update_purchase_order(request: Request, order_id: int, entries: dict = Depends(read_form)):
+    try:
+        intent = entries.get("intent")
+        if intent == "save":
+            save_order_details(entries, order_id)
+            notice = "Purchase order details saved."
+        elif intent == "save-item":
+            product_id = purchase_id(entries.get("product_id", ""), "product")
+            models.save_purchase_order_item(order_id, product_id, entries.get("quantity", ""), entries.get("unit_cost", ""))
+            notice = "Order item saved."
+        elif intent == "remove-item":
+            models.remove_purchase_order_item(order_id, purchase_id(entries.get("product_id", ""), "product"))
+            notice = "Order item removed."
+        elif intent == "confirm":
+            models.confirm_purchase_order(order_id)
+            notice = "Purchase order confirmed."
+        elif intent == "cancel":
+            models.cancel_purchase_order(order_id)
+            notice = "Purchase order cancelled."
+        else:
+            raise HTTPException(400, "Choose a purchase order action.")
+    except models.InventoryError as error:
+        return render_purchase_order(request, order_id, entries=entries, error=error)
+    return purchase_redirect(order_id, notice)
+
+
+@app.post(PURCHASE_ORDERS + "/{order_id}/receive", response_class=HTMLResponse)
+def receive_order(request: Request, order_id: int, entries: dict = Depends(read_delivery_form)):
+    try:
+        token = UUID(entries.get("request_id", ""))
+    except ValueError:
+        entries.pop("request_id", None)
+        error = models.InventoryError("Delivery form refreshed. Review the quantities and submit again.")
+        return render_purchase_order(request, order_id, entries=entries, error=error)
+
+    try:
+        quantities = {
+            purchase_id(key.removeprefix("received_"), "order item"): value
+            for key, value in entries.items() if key.startswith("received_")
+        }
+        replayed = models.receive_purchase_order(order_id, quantities, token)
+    except models.InventoryError as error:
+        return render_purchase_order(request, order_id, entries=entries, error=error)
+    return purchase_redirect(order_id, "Delivery already recorded." if replayed else "Delivery recorded.")
+
+
+def render_reorder(request, product_id=None, supplier_id=None, *, entries=None, error=None):
+    today = datetime.now(reorder.PAKISTAN_TIME).date()
+    results, incoming = reorder.load_reorder_suggestions(today, product_id)
+    context = {
+        "section": "Reorder Suggestions", "reorder_url": REORDER_URL, "purchase_url": PURCHASE_ORDERS,
+        "history_days": reorder.HISTORY_DAYS, "min_eligible_days": reorder.MIN_ELIGIBLE_DAYS,
+        "min_sales_days": reorder.MIN_SALES_DAYS, "unit_steps": models.UNIT_STEPS,
+        "max_quantity": models.MAX_QUANTITY, "max_cost": models.MAX_PRICE,
+        "overdue": [line for line in incoming if line.expected_date is not None and line.expected_date < today],
+        "undated": [line for line in incoming if line.expected_date is None],
+        "products": {row.product.id: row.product for row in results}, "error": error,
+    }
+    if product_id is None:
+        context["candidates"] = [row for row in results if row.default.candidate]
+    else:
+        if not results:
+            raise HTTPException(404, "Product not found.")
+        row = results[0]
+        selected = next(
+            (option for option in row.suggestions if option.supplier and option.supplier.id == supplier_id),
+            None,
+        )
+        if supplier_id is not None and selected is None and error is None:
+            error = models.InventoryError("Choose an active supplier linked to this product.", "supplier_id")
+        context.update(row=row, suggestion=selected or row.default, entries=entries or {}, error=error)
+    return render(request, "reorder_suggestions.html", context, error.status if error else 200)
+
+
+@app.get(REORDER_URL, response_class=HTMLResponse)
+def reorder_suggestions_page(request: Request):
+    return render_reorder(request)
+
+
+@app.get(REORDER_URL + "/{product_id}", response_class=HTMLResponse)
+def review_reorder(request: Request, product_id: int, supplier_id: int | None = None):
+    return render_reorder(request, product_id, supplier_id)
+
+
+@app.post(REORDER_URL + "/{product_id}", response_class=HTMLResponse)
+def create_reorder_draft(request: Request, product_id: int, entries: dict = Depends(read_form)):
+    supplier_id = None
+    try:
+        supplier_id = purchase_id(entries.get("supplier_id", ""), "supplier")
+        order_id = models.create_purchase_order_with_item(
+            supplier_id, product_id, entries.get("quantity", ""), entries.get("unit_cost", ""),
+        )
+    except models.InventoryError as error:
+        return render_reorder(request, product_id, supplier_id, entries=entries, error=error)
+    return purchase_redirect(order_id, "Purchase order draft created from reorder review.")
 
 
 def apply_action(action, product_id, entries):
@@ -249,6 +562,62 @@ def sales_page(request: Request):
     return render(request, "sales.html", {"section": "Sales", "summary": summary, "results": results})
 
 
+def render_sale_return(request, sale_id, *, entries=None, error=None, preview=False):
+    try:
+        sale, returns = models.get_sale_return_details(sale_id)
+    except models.InventoryError as missing:
+        raise HTTPException(missing.status, str(missing)) from None
+
+    entries = entries or {}
+    entries.setdefault("request_id", str(uuid4()))
+    quote = None
+    if preview:
+        try:
+            quote = models.quote_sale_return(
+                sale, entries.get("quantity", ""), entries.get("condition", ""), entries.get("reason", ""),
+            )
+        except models.InventoryError as invalid:
+            error = invalid
+    return render(request, "sale_return.html", {
+        "section": "Sales", "sale": sale, "returns": returns, "entries": entries, "quote": quote,
+        "conditions": models.RETURN_CONDITIONS, "unit_steps": models.UNIT_STEPS, "error": error,
+        "notice": request.query_params.get("notice", "")[:250],
+    }, error.status if error else 200)
+
+
+@app.get("/admin/sales/{sale_id}/return", response_class=HTMLResponse)
+def sale_return_page(request: Request, sale_id: int):
+    return render_sale_return(request, sale_id)
+
+
+@app.post("/admin/sales/{sale_id}/return", response_class=HTMLResponse)
+def sale_return_action(request: Request, sale_id: int, entries: dict = Depends(read_form)):
+    intent = entries.get("intent")
+    if intent in {"preview", "edit"}:
+        return render_sale_return(request, sale_id, entries=entries, preview=intent == "preview")
+    if intent != "confirm":
+        raise HTTPException(400, "Choose a return action.")
+
+    try:
+        token = UUID(entries.get("request_id", ""))
+    except ValueError:
+        entries.pop("request_id", None)
+        error = models.InventoryError("Return form refreshed. Review the refund and submit again.")
+        return render_sale_return(request, sale_id, entries=entries, error=error)
+
+    try:
+        result = models.record_sale_return(
+            sale_id, entries.get("quantity", ""), entries.get("condition", ""), entries.get("reason", ""),
+            token, expected_refund=entries.get("expected_refund", ""),
+        )
+    except models.InventoryError as error:
+        return render_sale_return(request, sale_id, entries=entries, error=error)
+
+    message = "Return already recorded." if result.replayed else "Return recorded."
+    query = urlencode({"notice": f"{message} Refund Rs {result.refund:,.2f}."})
+    return RedirectResponse(f"/admin/sales/{sale_id}/return?{query}", status_code=303)
+
+
 @app.get("/admin/sales/reports", response_class=HTMLResponse)
 def sales_report(request: Request, start: str = "", end: str = ""):
     try:
@@ -257,9 +626,10 @@ def sales_report(request: Request, start: str = "", end: str = ""):
         return render(request, "sales_report.html", {
             "section": "Sales", "start": start, "end": end, "report_error": str(error),
         }, 422)
-    daily, top, total = build_report(first, last)
+    daily, products, top, total = build_report(first, last)
     return render(request, "sales_report.html", {
-        "section": "Sales", "start": first, "end": last, "daily": daily, "top": top, "total": total,
+        "section": "Sales", "start": first, "end": last, "daily": daily,
+        "products": products, "top": top, "total": total,
         "export_url": "/admin/sales/reports.csv?" + urlencode({"start": first, "end": last}),
     })
 
@@ -270,16 +640,34 @@ def export_sales_report(start: str = "", end: str = ""):
         first, last = report_dates(start, end)
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
-    daily, _, total = build_report(first, last)
+    daily, products, _, total = build_report(first, last)
     output = StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow([
         "Date (Pakistan time)", "Sales", "Known revenue (PKR)", "Kg sold",
         "Dozen sold", "Pieces sold", "Sales without price",
+        "Group", "Start date", "End date", "Product ID", "Product",
+        "Gross sales (PKR)", "Refunds (PKR)", "Net sales (PKR)", "Known COGS (PKR)",
+        "Gross profit (PKR)", "Profit status", "Sales with unknown cost",
+        "Resellable returns with unknown cost", "Unknown cost kg sold",
+        "Unknown cost dozen sold", "Unknown cost pieces sold", "Unknown cost kg restocked",
+        "Unknown cost dozen restocked", "Unknown cost pieces restocked",
     ])
-    for label, summary in [*daily.items(), ("Total", total)]:
+    rows = [(day, "Daily", day, day, "", "", summary) for day, summary in daily.items()]
+    rows.append(("Total", "Total", first, last, "", "", total))
+    rows.extend(
+        ("", "Product", first, last, product_id, name, summary)
+        for (product_id, name), summary in products
+    )
+    for label, group, row_start, row_end, product_id, name, summary in rows:
+        profit = summary.gross_profit
         writer.writerow([
             label, summary.sales, f"{summary.revenue:.2f}", *summary.quantities.values(), summary.missing,
+            group, row_start, row_end, product_id, name,
+            f"{summary.revenue:.2f}", f"{summary.refunds:.2f}", f"{summary.net_sales:.2f}",
+            f"{summary.known_cogs:.2f}", "" if profit is None else f"{profit:.2f}",
+            summary.profit_status, summary.unknown_sales, summary.unknown_returns,
+            *summary.unknown_sold.values(), *summary.unknown_restocked.values(),
         ])
     return Response(
         output.getvalue().encode("utf-8-sig"), media_type="text/csv",
