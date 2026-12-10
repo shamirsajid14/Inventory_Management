@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% macro account_form(account=none) %}
+<form class="filters" method="post" aria-label="{{ account.username if account else 'Add staff account' }}">
+    <input type="hidden" name="id" value="{{ account.id if account else '' }}">
+    <label>Username<input name="username" maxlength="40" required value="{{ account.username if account else '' }}"></label>
+    <label>Role<select name="role">
+        {% for role in roles %}<option value="{{ role }}"{% if account and account.role == role %} selected{% endif %}>{{ role | title }}</option>{% endfor %}
+    </select></label>
+    <label>{{ 'New password (optional)' if account else 'Password' }}
+        <input type="password" name="password" maxlength="128" minlength="12" autocomplete="new-password" {% if not account %}required{% endif %}>
+    </label>
+    <fieldset><legend>Assigned stock locations</legend>
+        {% for location in locations %}
+        <label class="checkbox"><input name="location_{{ location.id }}" type="checkbox"
+            {% if account and location.id in account.location_ids %}checked{% endif %}>{{ location.name }}</label>
+        {% endfor %}
+    </fieldset>
+    <label class="checkbox"><input name="active" type="checkbox" {% if not account or account.active %}checked{% endif %}>Active</label>
+    <button type="submit" class="button secondary">{{ 'Save' if account else 'Add staff account' }}</button>
+</form>
+{% endmacro %}
+{% block content %}
+<header class="page-header"><h1>Staff accounts</h1></header>
+<section class="surface">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {{ account_form() }}
+    {% for account in accounts %}{{ account_form(account) }}{% endfor %}
+</section>
+{% endblock %}

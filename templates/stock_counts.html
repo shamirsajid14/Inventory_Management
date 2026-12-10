@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header"><h1>Stock counts</h1></header>
+<section class="surface" aria-label="Start a stock count">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <form class="filters" method="post">
+        <label>Location<select name="location_id">{% for location in locations %}<option value="{{ location.id }}">{{ location.name }}</option>{% endfor %}</select></label>
+        <label>Scope<select name="scope"><option value="all">All products at this location</option><option value="product">One product</option><option value="category">One category</option></select></label>
+        <label>Product<select name="product_id"><option value="">Choose for a product count</option>{% for product in products %}<option value="{{ product[0] }}">{{ product[1] }} (#{{ product[0] }})</option>{% endfor %}</select></label>
+        <label>Category<select name="category"><option value="">Choose for a category count</option>{% for category in categories %}<option value="{{ category }}">{{ category }}</option>{% endfor %}</select></label>
+        <button class="button primary" type="submit">Start count</button>
+    </form>
+</section>
+{% if counts %}
+<section class="surface report-section">
+    <div class="table-scroll"><table>
+        <thead><tr><th>Count</th><th>Location</th><th>Scope</th><th>Status</th></tr></thead>
+        <tbody>{% for count in counts %}<tr>
+            <th scope="row"><a href="/admin/stock-counts/{{ count.id }}">Count #{{ count.id }}</a></th>
+            <td>{{ count.location }}</td><td>{{ count.scope | title }}{% if count.reference %} · {{ count.reference }}{% endif %}</td>
+            <td>{{ count.status | title }}</td>
+        </tr>{% endfor %}</tbody>
+    </table></div>
+</section>
+{% endif %}
+{% endblock %}

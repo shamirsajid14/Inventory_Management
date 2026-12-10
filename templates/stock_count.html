@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <div><h1>Stock count #{{ count.id }}</h1><p>{{ count.location }} · {{ count.status | title }}</p>
+    {% if count.counter %}<p>Counted by {{ count.counter }}{% if count.approver %} · Approved by {{ count.approver }}{% endif %}</p>{% endif %}</div>
+    <a class="button secondary" href="/admin/stock-counts">Back to stock counts</a>
+</header>
+<section class="surface">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {% if count.status != 'posted' and lines | selectattr('stale') | list %}
+    <p class="notification" role="status">Stock changed for the flagged products. A reviewer must reopen the count for a recount before posting.</p>
+    {% endif %}
+    <form method="post">
+        <div class="table-scroll"><table>
+            <thead><tr><th>Product</th><th>Batch</th><th>Expected</th><th>Counted</th><th>Difference</th><th>Review</th></tr></thead>
+            <tbody>{% for line in lines %}<tr>
+                <th scope="row">{{ line.name }}</th>
+                <td>{% if line.batch_id %}{{ line.batch_number or ('batch:' ~ line.batch_id) }}{% if line.expires_on %} · {{ line.expires_on }}{% endif %}{% else %}Unbatched{% endif %}</td>
+                <td>{{ line.expected | quantity(line.unit) }}</td>
+                <td>{% if count.status == 'draft' %}
+                    <input name="counted_{{ line.id }}" type="number" min="0" step="{{ unit_steps[line.unit] }}" required
+                           aria-label="Counted quantity for {{ line.name }}{% if line.batch_id %}, batch {{ line.batch_number or line.batch_id }}{% else %}, unbatched{% endif %}"
+                           value="{{ entries.get('counted_' ~ line.id, line.counted if line.counted is not none else '') }}">
+                    {% elif line.counted is not none %}{{ line.counted | quantity(line.unit) }}{% endif %}</td>
+                <td>{% if line.difference is not none %}{{ line.difference | quantity(line.unit) }}{% endif %}</td>
+                <td>{% if line.stale and count.status != 'posted' %}Stock changed{% endif %}</td>
+            </tr>{% endfor %}</tbody>
+        </table></div>
+        <div class="filters">
+            {% if count.status == 'draft' %}
+            <button class="button primary" name="intent" value="submit">Submit for review</button>
+            {% elif count.status == 'review' and request.state.staff.can('manager') %}
+            <button class="button primary" name="intent" value="approve">Approve and post</button>
+            <button class="button secondary" name="intent" value="refresh">Reopen for recount</button>
+            {% endif %}
+        </div>
+    </form>
+</section>
+{% endblock %}

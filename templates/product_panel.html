@@ -28,7 +28,8 @@
             <a class="button secondary" data-panel-link href="{{ filters.url(action='remove-stock', id=product.id) }}">Remove stock</a>
             <a class="button secondary" data-panel-link href="{{ filters.url(action='sale', id=product.id) }}">Record sale</a>
             <a class="button secondary" data-panel-link href="{{ filters.url(action='history', id=product.id) }}">Stock History</a>
-            <a class="button danger-outline" data-panel-link href="{{ filters.url(action='delete', id=product.id) }}">Delete product</a>
+            <a class="button secondary" href="/admin/expiring-stock?window=all&amp;product_id={{ product.id }}">Batches</a>
+            {% if request.state.staff.role == "owner" %}<a class="button danger-outline" data-panel-link href="{{ filters.url(action='delete', id=product.id) }}">Delete product</a>{% endif %}
         </div>
     </div>
     {% elif action == 'history' %}
@@ -36,10 +37,10 @@
         {% if movements %}
         <div class="table-scroll" tabindex="0" aria-label="Stock movement history">
             <table>
-                <thead><tr><th scope="col">Time (PKT)</th><th scope="col">Movement</th><th scope="col">Change</th><th scope="col">Balance</th><th scope="col">Note</th></tr></thead>
+                <thead><tr><th scope="col">Time (PKT)</th><th scope="col">Movement</th><th scope="col">Change</th><th scope="col">Total balance</th><th scope="col">Location</th><th scope="col">Location balance</th><th scope="col">Note</th></tr></thead>
                 <tbody>
-                    {% for occurred, kind, change, unit, note, balance in movements %}
-                    <tr><td>{{ occurred.strftime('%d %b %Y, %H:%M:%S') }}</td><td>{{ kind | title }}</td><td class="number">{{ '+' if change > 0 else '−' }}{{ (change | abs) | quantity(unit) }}</td><td class="number">{{ balance | quantity(unit) }}</td><td>{{ note or '—' }}</td></tr>
+                    {% for occurred, kind, change, unit, note, balance, location, location_balance in movements %}
+                    <tr><td>{{ occurred.strftime('%d %b %Y, %H:%M:%S') }}</td><td>{{ kind | replace('_', ' ') | title }}</td><td class="number">{{ '+' if change > 0 else '−' }}{{ (change | abs) | quantity(unit) }}</td><td class="number">{{ balance | quantity(unit) }}</td><td>{{ location }}</td><td>{{ location_balance | quantity(unit) }}</td><td>{{ note or '—' }}</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -53,6 +54,11 @@
     </div>
     {% else %}
     <form class="drawer-content" method="post" action="{{ action_url }}" data-inventory-form>
+        {% if locations | length > 1 and action in ['new', 'sale', 'add-stock', 'remove-stock', 'restock'] %}
+        <label>Stock location<select name="location_id">{% for location in locations %}
+            <option value="{{ location.id }}" {% if entries.get('location_id') == location.id | string %}selected{% endif %}>{{ location.name }}</option>
+        {% endfor %}</select></label>
+        {% endif %}
         {% if action == 'add-category' %}
         <label>Category name
             <input name="category" value="{{ entries.get('category', '') }}" maxlength="100" required {% if error and error.field == 'category' %}aria-invalid="true"{% endif %}>
@@ -102,10 +108,11 @@
         <input type="hidden" name="request_id" value="{{ entries.get('request_id') }}">
         <p class="muted">{{ product.price | money }} / {{ product.unit }}</p>
         {% endif %}
-        <div class="stock-preview" data-stock-preview data-current="{{ product.quantity }}" data-unit="{{ product.unit }}" data-direction="{{ 'add' if action in ['add-stock', 'restock'] else 'subtract' }}">
+        {% if locations | length <= 1 %}<div class="stock-preview" data-stock-preview data-current="{{ product.quantity }}" data-unit="{{ product.unit }}" data-direction="{{ 'add' if action in ['add-stock', 'restock'] else 'subtract' }}">
             <div><span>Current quantity</span><strong>{{ product.quantity | quantity(product.unit) }}</strong></div>
             <div><span>After this action</span><strong data-result aria-live="polite">—</strong></div>
         </div>
+        {% endif %}
         <label class="amount-field">Amount ({{ product.unit }})
             <input type="number" name="amount" min="{{ unit_steps[product.unit] }}" step="{{ unit_steps[product.unit] }}" max="{{ '9999999999.999' if action in ['add-stock', 'restock'] else product.quantity }}" value="{{ entries.get('amount', '') }}" inputmode="decimal" {% if error and error.field == 'amount' %}aria-invalid="true"{% endif %} required>
         </label>

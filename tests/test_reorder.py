@@ -5,9 +5,9 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-import admin_app
-import models
-import reorder
+from inventory_app import web as admin_app
+from inventory_app.inventory import models
+from inventory_app.inventory import reorder
 
 
 TODAY = date(2026, 12, 4)
@@ -171,6 +171,8 @@ def test_reorder_page_manual_draft_and_supplier_selection(freeze_today):
         models.link_product_to_supplier(jars.id, supplier)
     overdue = purchase_order(quick, jars.id, "1", TODAY - timedelta(days=1))
     undated = purchase_order(quick, jars.id, "2", None)
+    overdue_number = models.get_purchase_order(overdue)[0]["document_number"]
+    undated_number = models.get_purchase_order(undated)[0]["document_number"]
     purchase_order(quick, jars.id, "1", TODAY)
     path = f"{REORDER_URL}/{jars.id}"
 
@@ -178,8 +180,8 @@ def test_reorder_page_manual_draft_and_supplier_selection(freeze_today):
         page = client.get(REORDER_URL)
         assert page.status_code == 200
         assert "Manual review" in page.text and "0 / 28" in page.text
-        assert "Overdue incoming orders" in page.text and f"Order #{overdue}" in page.text
-        assert "Undated incoming orders" in page.text and f"Order #{undated}" in page.text
+        assert "Overdue incoming orders" in page.text and f"Order #{overdue_number}" in page.text
+        assert "Undated incoming orders" in page.text and f"Order #{undated_number}" in page.text
         review = client.get(path)
         assert "has no lead time" in review.text and "Insufficient reliable sales history" in review.text
         changed = client.get(path, params={"supplier_id": quick})

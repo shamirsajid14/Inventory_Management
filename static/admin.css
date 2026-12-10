@@ -46,6 +46,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
     position: fixed;
     inset: 0 auto 0 0;
     width: var(--sidebar-width);
+    overflow-y: auto;
     padding: 1.55rem .9rem;
     background: var(--nav);
     color: #eff5f7;
@@ -375,4 +376,22 @@ tbody th { min-width: 10.2rem; }
 
 .checkout-feedback { margin: .5rem 1rem 1rem; }
 .checkout-feedback:empty { margin: 0; }
+.checkout-batches { padding: 0 1rem 1rem; overflow-wrap: anywhere; }
+.checkout-batches p { margin: .5rem 0; }
+.checkout-price-summary { display: grid; gap: .2rem; min-width: 12rem; margin: 0; }
+.checkout-price-summary div { display: flex; justify-content: space-between; gap: 1rem; }
+.checkout-price-summary dd { margin: 0; font-variant-numeric: tabular-nums; }
+.checkout-price-summary div:last-child { font-weight: 700; border-top: 1px solid var(--line); padding-top: .35rem; }
+.cart-discount-controls select { display: block; margin-bottom: .25rem; }
+.cart-line-tax small { display: block; color: var(--muted); }
+.pricing-note { margin: .75rem 1rem 0; color: var(--muted); }
+.pricing-form + .pricing-form { border-top: 1px solid var(--line); }
+.sign-in-form { display: grid; gap: 1rem; padding: 1.25rem; max-width: 30rem; }
+.sign-in-form > label { display: grid; gap: .3rem; font-weight: 650; }
+.sign-in-form button { justify-self: start; }
+.sign-in-roles { display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 8px; }
+.sign-in-roles label { display: flex; align-items: center; gap: .35rem; }
+.payment-connection-status { display: flex; flex-wrap: wrap; gap: .7rem 1.8rem; margin: .85rem 1rem 0; }
+.payment-connection-status dt { color: var(--muted); font-size: .85em; }
+.payment-connection-status dd { margin: 0; font-weight: 650; }
 .return-quantities { display: grid; gap: .2rem; margin-bottom: .35rem; }

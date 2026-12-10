@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header"><h1>{{ section }}</h1></header>
+{% if unassigned %}<p>Ask an Owner to assign a stock location to access operations.</p>{% endif %}
+{% if summary %}
+<section class="metrics" aria-label="Inventory overview">
+    <article class="metric"><span class="metric-label">Products</span><strong>{{ summary[0] }}</strong></article>
+    <article class="metric"><span class="metric-label">Low stock</span><strong>{{ summary[1] }}</strong></article>
+    <article class="metric"><span class="metric-label">Stock at retail prices</span><strong>{{ summary[2] | money }}</strong></article>
+</section>
+{% endif %}
+<section class="surface" aria-labelledby="operations">
+    <div class="surface-heading"><h2 id="operations">Operations</h2></div>
+    <div class="filters">
+        {% if not unassigned %}
+        <a class="button secondary" href="/admin/checkout">Checkout and manual discounts</a>
+        <a class="button secondary" href="/admin/register">Register reconciliation</a>
+        <a class="button secondary" href="/admin/sales">Receipts and refunds</a>
+        <a class="button secondary" href="/admin/sales/reports">Sales reports</a>
+        <a class="button secondary" href="/admin/products">Products</a>
+        <a class="button secondary" href="/admin/products/labels">Print labels</a>
+        <a class="button secondary" href="/admin/suppliers">Suppliers</a>
+        <a class="button secondary" href="/admin/purchase-orders">Purchasing and receiving</a>
+        <a class="button secondary" href="/admin/reorder-suggestions">Reorder suggestions</a>
+        <a class="button secondary" href="/admin/expiring-stock">Batches and waste</a>
+        <a class="button secondary" href="/admin/locations">Stock by location</a>
+        <a class="button secondary" href="/admin/stock-counts">Stock counts</a>
+        <a class="button secondary" href="/admin/transfers">Transfers</a>
+        {% endif %}
+        <a class="button primary" href="/admin/payment-settings">Payment Settings</a>
+    </div>
+</section>
+{% if request.state.staff.role == 'owner' %}
+<section class="surface report-section" aria-labelledby="administration">
+    <div class="surface-heading"><h2 id="administration">Administration</h2></div>
+    <div class="filters">
+        <a class="button secondary" href="/admin/staff">Staff accounts and location assignments</a>
+        <a class="button secondary" href="/admin/taxes-discounts">Taxes &amp; Discounts</a>
+        <a class="button secondary" href="/admin/sales/reports">Gross profit reports</a>
+        <a class="button secondary" href="/admin/audit">Audit history</a>
+    </div>
+</section>
+{% endif %}
+{% endblock %}

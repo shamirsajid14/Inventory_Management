@@ -20,7 +20,7 @@
             <tbody>
                 {% for order in orders %}
                 <tr>
-                    <th scope="row"><a class="product-name" href="{{ purchase_url }}/{{ order.id }}">Order #{{ order.id }}</a></th>
+                    <th scope="row"><a class="product-name" href="{{ purchase_url }}/{{ order.id }}">Order #{{ order.document_number }}</a></th>
                     <td>{{ order.supplier_name }}</td>
                     <td><span class="badge regular">{{ statuses[order.status] }}</span></td>
                     <td>{{ order.expected_delivery_date or '—' }}</td>

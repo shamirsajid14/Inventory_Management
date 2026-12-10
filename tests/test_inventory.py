@@ -7,9 +7,9 @@ from fastapi.testclient import TestClient
 from psycopg.errors import CheckViolation
 import pytest
 
-from admin_app import app
-import main
-import models
+from inventory_app.web import app
+from inventory_app import cli as main
+from inventory_app.inventory import models
 
 
 def product(name, quantity, unit, minimum="0", price="120"):

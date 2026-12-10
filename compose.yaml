@@ -7,8 +7,8 @@ services:
       POSTGRES_PASSWORD: ${COMPOSE_DB_PASSWORD:?Set COMPOSE_DB_PASSWORD in .env}
     volumes:
       - inventory_pgdata:/var/lib/postgresql
-      - ./schema.sql:/docker-entrypoint-initdb.d/000_schema.sql:ro
-      - ./categories.sql:/docker-entrypoint-initdb.d/010_categories.sql:ro
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/000_schema.sql:ro
+      - ./sql/categories.sql:/docker-entrypoint-initdb.d/010_categories.sql:ro
       - ./migrations/001_stock_movements.sql:/docker-entrypoint-initdb.d/101_stock_movements.sql:ro
       - ./migrations/002_suppliers.sql:/docker-entrypoint-initdb.d/102_suppliers.sql:ro
       - ./migrations/003_purchase_orders.sql:/docker-entrypoint-initdb.d/103_purchase_orders.sql:ro
@@ -18,10 +18,20 @@ services:
       - ./migrations/007_pos_receipts.sql:/docker-entrypoint-initdb.d/107_pos_receipts.sql:ro
       - ./migrations/008_cash_register.sql:/docker-entrypoint-initdb.d/108_cash_register.sql:ro
       - ./migrations/009_pos_discounts.sql:/docker-entrypoint-initdb.d/109_pos_discounts.sql:ro
+      - ./migrations/010_stock_batches.sql:/docker-entrypoint-initdb.d/110_stock_batches.sql:ro
+      - ./migrations/011_batch_tracking_links.sql:/docker-entrypoint-initdb.d/111_batch_tracking_links.sql:ro
+      - ./migrations/012_taxes_and_discount_presets.sql:/docker-entrypoint-initdb.d/112_taxes_and_discount_presets.sql:ro
+      - ./migrations/013_document_numbers.sql:/docker-entrypoint-initdb.d/113_document_numbers.sql:ro
+      - ./migrations/014_staff_and_audit.sql:/docker-entrypoint-initdb.d/114_staff_and_audit.sql:ro
+      - ./migrations/015_payment_integration.sql:/docker-entrypoint-initdb.d/115_payment_integration.sql:ro
+      - ./migrations/016_physical_stock_counts.sql:/docker-entrypoint-initdb.d/116_physical_stock_counts.sql:ro
+      - ./migrations/017_locations_and_transfers.sql:/docker-entrypoint-initdb.d/117_locations_and_transfers.sql:ro
+      - ./migrations/018_payment_connections.sql:/docker-entrypoint-initdb.d/118_payment_connections.sql:ro
+      - ./migrations/019_staff_location_permissions.sql:/docker-entrypoint-initdb.d/119_staff_location_permissions.sql:ro
     healthcheck:
       test:
         - CMD-SHELL
-        - PGPASSWORD="$$POSTGRES_PASSWORD" psql -X -w -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c 'SELECT charged_amount FROM public.sales LIMIT 0' >/dev/null
+        - PGPASSWORD="$$POSTGRES_PASSWORD" psql -X -w -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c 'SELECT id FROM public.payment_connections LIMIT 0' >/dev/null
       interval: 2s
       timeout: 5s
       retries: 30
@@ -40,6 +50,10 @@ services:
       PGPASSWORD: ${COMPOSE_DB_PASSWORD:?Set COMPOSE_DB_PASSWORD in .env}
       STORE_NAME: ${STORE_NAME:-Inventory Store}
       STORE_CONTACT: ${STORE_CONTACT:-}
+      PAYMENT_MODE: ${PAYMENT_MODE:-test}
+      PAYMENT_HOLD_SECONDS: ${PAYMENT_HOLD_SECONDS:-120}
+      PAYMENT_TEST_WEBHOOK_SECRET: ${PAYMENT_TEST_WEBHOOK_SECRET:-}
+      PAYMENT_SETTINGS_KEY: ${PAYMENT_SETTINGS_KEY:-}
     ports:
       - "127.0.0.1:${COMPOSE_APP_PORT:-8002}:8000"
     healthcheck:

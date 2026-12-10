@@ -8,8 +8,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from admin_app import app
-import models
+from inventory_app.web import app
+from inventory_app.inventory import models
 
 
 PURCHASE_URL = "/admin/purchase-orders"

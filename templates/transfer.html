@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <div><h1>Transfer #{{ transfer.document_number }}</h1><p>{{ transfer.source }} → {{ transfer.destination }} · {{ transfer.status | replace('_', ' ') | capitalize }}</p></div>
+    <a class="button secondary" href="/admin/transfers">Back to transfers</a>
+</header>
+<section class="surface">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {% if transfer.status == 'draft' and source_stock %}
+    <form class="filters" method="post">
+        <label>Stock at source<select name="stock_item" required><option value="">Choose a product or batch</option>
+            {% for stock in source_stock %}
+            <option value="{{ stock.product_id }}/{{ stock.batch_id or 0 }}">{{ stock.name }} · {{ stock.batch_number or ('batch:' ~ stock.batch_id if stock.batch_id else 'Unbatched') }} · {{ stock.quantity | quantity(stock.unit) }}</option>
+            {% endfor %}
+        </select></label>
+        <label>Quantity<input type="number" name="quantity" min="0.001" step="0.001" required></label>
+        <button class="button primary" name="intent" value="save">Save transfer item</button>
+    </form>
+    {% endif %}
+    {% if lines %}<div class="table-scroll"><table>
+        <thead><tr><th>Product</th><th>Batch</th><th>Expiry</th><th>Quantity</th>{% if transfer.status == 'draft' %}<th>Actions</th>{% endif %}</tr></thead>
+        <tbody>{% for line in lines %}<tr>
+            <th scope="row">{{ line.name }}</th>
+            <td>{{ line.batch_number or ('batch:' ~ line.batch_id if line.batch_id else 'Unbatched') }}</td>
+            <td>{{ line.expires_on or 'Unknown expiry' }}</td><td>{{ line.quantity | quantity(line.unit) }}</td>
+            {% if transfer.status == 'draft' %}<td><form method="post">
+                <input type="hidden" name="item_id" value="{{ line.id }}">
+                <button class="row-button" name="intent" value="remove">Remove</button>
+            </form></td>{% endif %}
+        </tr>{% endfor %}</tbody>
+    </table></div>{% endif %}
+    <form class="filters" method="post">
+        {% if transfer.status == 'draft' %}
+        <button class="button primary" name="intent" value="dispatch" {% if not lines %}disabled{% endif %}>Dispatch</button>
+        <button class="button danger-outline" name="intent" value="cancel">Cancel draft</button>
+        {% elif transfer.status == 'in_transit' %}
+        <button class="button primary" name="intent" value="receive">Record receipt at {{ transfer.destination }}</button>
+        {% endif %}
+    </form>
+</section>
+{% endblock %}

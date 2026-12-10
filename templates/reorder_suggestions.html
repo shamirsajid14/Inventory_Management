@@ -21,7 +21,7 @@
                 <tbody>
                     {% for line in lines %}
                     <tr>
-                        <th scope="row"><a class="product-name" href="{{ purchase_url }}/{{ line.order_id }}">Order #{{ line.order_id }}</a></th>
+                        <th scope="row"><a class="product-name" href="{{ purchase_url }}/{{ line.order_id }}">Order #{{ line.document_number }}</a></th>
                         <td>{{ products[line.product_id].name }}</td>
                         <td>{{ line.supplier }}</td><td>{{ line.expected_date or '—' }}</td>
                         <td class="number">{{ line.outstanding | quantity(line.unit) }}</td>
@@ -37,10 +37,16 @@
 <header class="page-header">
     <div>
         <h1>{{ row.product.name if row else 'Reorder Suggestions' }}</h1>
+        <p>Stock location · {{ location }}</p>
         <p>Forecasts use the last {{ history_days }} completed days in Pakistan time and require {{ min_eligible_days }}
             in-stock days, including {{ min_sales_days }} with sales.</p>
     </div>
-    {% if row %}<a class="button secondary" href="{{ reorder_url }}">Back to suggestions</a>{% endif %}
+    {% if not row and locations | length > 1 %}
+    <form class="filters" method="get"><label>Location<select name="location_id">{% for option in locations %}
+        <option value="{{ option.id }}" {% if option.id == location_id %}selected{% endif %}>{{ option.name }}</option>
+    {% endfor %}</select></label><button type="submit" class="button secondary">Show suggestions</button></form>
+    {% endif %}
+    {% if row %}<a class="button secondary" href="{{ reorder_url }}?location_id={{ location_id }}">Back to suggestions</a>{% endif %}
 </header>
 {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
 
@@ -49,7 +55,7 @@
 <section class="surface report-section" aria-labelledby="supplier-choice">
     <div class="surface-heading"><h2 id="supplier-choice">Supplier and forecast</h2></div>
     {% if suggestion.supplier %}
-    <form class="filters" method="get" action="{{ reorder_url }}/{{ product.id }}">
+    <form class="filters" method="get" action="{{ reorder_url }}/{{ product.id }}"><input type="hidden" name="location_id" value="{{ location_id }}">
         <label>Active supplier
             <select name="supplier_id">
                 {% for option in row.suggestions %}
@@ -95,7 +101,7 @@
                 {% set choice = suggestion if row else result.default %}
                 <tr>
                     {% if not row %}
-                    <th scope="row"><a class="product-name" href="{{ reorder_url }}/{{ item.id }}">{{ item.name }}</a></th>
+                    <th scope="row"><a class="product-name" href="{{ reorder_url }}/{{ item.id }}?location_id={{ location_id }}">{{ item.name }}</a></th>
                     {% endif %}
                     <td class="number">{{ item.quantity | quantity(item.unit) }}</td>
                     <td class="number">{{ item.min_stock | quantity(item.unit) }}</td>
@@ -124,7 +130,7 @@
 {% set prefill = suggestion.quantity if suggestion.quantity and suggestion.quantity <= max_quantity else '' %}
 <section class="surface report-section" aria-labelledby="reorder-draft">
     <div class="surface-heading"><h2 id="reorder-draft">Create draft purchase order</h2></div>
-    <form class="filters" method="post" action="{{ reorder_url }}/{{ product.id }}">
+    <form class="filters" method="post" action="{{ reorder_url }}/{{ product.id }}?location_id={{ location_id }}">
         <input type="hidden" name="supplier_id" value="{{ suggestion.supplier.id }}">
         <label>Order quantity ({{ product.unit }})
             <input type="number" name="quantity" value="{{ entries.get('quantity', prefill) }}" min="{{ step }}"

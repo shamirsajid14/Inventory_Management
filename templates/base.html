@@ -12,11 +12,15 @@
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <aside class="sidebar">
-        <a class="brand" href="/admin">
+        <a class="brand" href="{{ staff_home.get(request.state.staff.role, '/admin') if request.state.staff else '/admin' }}">
             <span class="brand-mark" aria-hidden="true"></span>
             <span><strong>Inventory</strong><small>Grocery admin</small></span>
         </a>
         <nav class="navigation" aria-label="Main navigation">
+            {% if request.state.staff and request.state.staff.can('manager') %}
+            {% set portal = 'Owner portal' if request.state.staff.role == 'owner' else 'Manager portal' %}
+            <a href="/admin/{{ request.state.staff.role }}" {% if section == portal %}aria-current="page"{% endif %}>{{ portal }}</a>
+            {% endif %}
             {% for title, path, glyph in [
             ('Dashboard', '/admin', 'dashboard'),
             ('Products', '/admin/products', 'products'),
@@ -26,13 +30,28 @@
             ('Register', '/admin/register', 'sales'),
             ('Suppliers', '/admin/suppliers', 'products'),
             ('Purchase Orders', '/admin/purchase-orders', 'stock'),
-            ('Reorder Suggestions', '/admin/reorder-suggestions', 'stock')
+            ('Expiring Stock', '/admin/expiring-stock', 'stock'),
+            ('Reorder Suggestions', '/admin/reorder-suggestions', 'stock'),
+            ('Taxes & Discounts', '/admin/taxes-discounts', 'sales'),
+            ('Payment Settings', '/admin/payment-settings', 'sales'),
+            ('Stock counts', '/admin/stock-counts', 'stock'),
+            ('Locations', '/admin/locations', 'stock'),
+            ('Transfers', '/admin/transfers', 'stock'),
+            ('Audit history', '/admin/audit', 'sales'),
+            ('Staff accounts', '/admin/staff', 'products')
             ] %}
+            {% if can_navigate(request, path) %}
             <a href="{{ path }}" {% if title==section %}aria-current="page" {% endif %}>
-                <span class="nav-icon icon-{{ glyph }}" aria-hidden="true"></span>{{ title }}
+                <span class="nav-icon icon-{{ glyph }}" aria-hidden="true"></span>{{ 'Receipts' if title == 'Sales' and request.state.staff.role == 'cashier' else title }}
             </a>
+            {% endif %}
             {% endfor %}
         </nav>
+        {% if request.state.staff %}
+        <form class="filters" action="/sign-out" method="post">
+            <button class="button secondary" type="submit">Sign out {{ request.state.staff.username }}</button>
+        </form>
+        {% endif %}
     </aside>
     <main id="main" class="workspace">
         {% if notice %}

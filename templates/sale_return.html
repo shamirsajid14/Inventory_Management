@@ -4,10 +4,10 @@
 <header class="page-header">
     <div>
         <h1>Returns for sale #{{ sale.id }}</h1>
-        <p>{{ sale.name }} · {{ sale.sold_at.strftime('%d %b %Y, %H:%M') }} PKT</p>
+        <p>{{ sale.name }}{% if sale.batch_label %} · {{ sale.batch_label }}{% endif %} · {{ sale.sold_at.strftime('%d %b %Y, %H:%M') }} PKT</p>
     </div>
     {% if sale.receipt_id %}
-    <a class="button secondary" href="/admin/sales?receipt={{ sale.receipt_id }}">Back to receipt #{{ sale.receipt_id }}</a>
+    <a class="button secondary" href="/admin/sales?receipt={{ sale.receipt_number }}">Back to receipt #{{ sale.receipt_number }}</a>
     {% else %}
     <a class="button secondary" href="/admin/sales">Back to Sales History</a>
     {% endif %}
@@ -23,11 +23,13 @@
             · Sale total {{ sale.total | money }}
             {% else %}Original price unavailable{% endif %}
         </span>
+        {% if sale.tax_label %}<span class="metric-caption">Includes {{ sale.tax_amount | money }} tax · {{ sale.tax_label }}</span>{% endif %}
     </article>
     <article class="metric">
         <span class="metric-label">Already returned</span>
         <strong>{{ sale.returned | quantity(sale.unit) if sale.unit else sale.returned }}</strong>
         <span class="metric-caption">Total refunded {{ sale.refunded | money }}</span>
+        {% if sale.refunded_tax %}<span class="metric-caption">Includes {{ sale.refunded_tax | money }} tax</span>{% endif %}
     </article>
     <article class="metric">
         <span class="metric-label">Still returnable</span>
@@ -50,7 +52,9 @@
     <div class="filters">
         <p>{{ quote.quantity | quantity(sale.unit) }} · {{ conditions[quote.condition] }}</p>
         <p><strong>{{ quote.refund | money }} refund</strong></p>
-        {% if sale.receipt_id %}<p>This cash refund is recorded in the currently open register shift.</p>{% endif %}
+        {% if sale.tax_label %}<p>Includes {{ quote.tax_refund | money }} tax</p>{% endif %}
+        {% if integrated %}<p>The refund uses the original payment methods. The cash portion is recorded in the current register shift.</p>
+        {% elif sale.receipt_id %}<p>This cash refund is recorded in the currently open register shift.</p>{% endif %}
         <p>Stock added {{ (quote.quantity if quote.condition == 'resellable' else 0) | quantity(sale.unit) }}</p>
         <p>{{ quote.reason }}</p>
     </div>
@@ -60,6 +64,7 @@
         <input type="hidden" name="condition" value="{{ quote.condition }}">
         <input type="hidden" name="reason" value="{{ quote.reason }}">
         <input type="hidden" name="expected_refund" value="{{ '{:.2f}'.format(quote.refund) }}">
+        <input type="hidden" name="expected_tax_refund" value="{{ '{:.2f}'.format(quote.tax_refund) }}">
         <button class="button secondary" type="submit" name="intent" value="edit">Edit return</button>
         <button class="button primary" type="submit" name="intent" value="confirm">Confirm return</button>
     </form>
@@ -99,14 +104,16 @@
         <table>
             <thead>
                 <tr><th scope="col">Return</th><th scope="col">Returned at (PKT)</th><th scope="col" class="number">Quantity</th>
-                    <th scope="col">Condition</th><th scope="col">Reason</th><th scope="col" class="number">Refund</th></tr>
+                    <th scope="col">Condition</th><th scope="col">Reason</th><th scope="col" class="number">Refund</th>
+                    <th scope="col" class="number">Tax refunded</th></tr>
             </thead>
             <tbody>
                 {% for entry in returns %}
                 <tr>
-                    <th scope="row">#{{ entry.id }}</th><td>{{ entry.returned_at.strftime('%d %b %Y, %H:%M') }}</td>
+                    <th scope="row">#{{ entry.number }}</th><td>{{ entry.returned_at.strftime('%d %b %Y, %H:%M') }}</td>
                     <td class="number">{{ entry.quantity | quantity(entry.unit) }}</td><td>{{ conditions[entry.condition] }}</td>
                     <td>{{ entry.reason }}</td><td class="number">{{ entry.refund | money }}</td>
+                    <td class="number">{{ entry.tax_refund | money }}</td>
                 </tr>
                 {% endfor %}
             </tbody>

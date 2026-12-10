@@ -1,0 +1,84 @@
+{% extends 'base.html' %}
+{% macro setting_form(kind, setting=none) %}
+    {% set setting_id = setting.id if setting else '' %}
+    {% set failed = form_kind == kind and entries.get('id', '') == setting_id | string %}
+    {% set label = entries.get('label', '') if failed else (setting.label if setting else '') %}
+    {% set active = entries.get('active') == 'on' if failed else (setting.active if setting else true) %}
+    <form class="filters pricing-form" action="{{ pricing_url }}/{{ kind }}" method="post"
+        aria-label="{{ ('Edit ' ~ setting.label) if setting else ('Add tax rate' if kind == 'tax' else 'Add discount preset') }}">
+        <input type="hidden" name="id" value="{{ setting_id }}">
+        <label>Name<input name="label" value="{{ label }}" maxlength="80" required></label>
+        {% if kind == 'tax' %}
+        {% set default = entries.get('is_default') == 'on' if failed else (setting and setting.is_default) %}
+        <label>Rate (%)<input name="rate" type="number" min="0" max="100" step="0.01"
+            value="{{ entries.get('rate', '') if failed else (setting.rate if setting else '') }}" required></label>
+        <label class="checkbox"><input type="checkbox" name="is_default" {% if default %}checked{% endif %}>Default rate</label>
+        {% else %}
+        {% set selected_kind = entries.get('kind') if failed else (setting.kind if setting else 'fixed') %}
+        <label>Discount type
+            <select name="kind">
+                <option value="fixed" {% if selected_kind == 'fixed' %}selected{% endif %}>Fixed (PKR)</option>
+                <option value="percent" {% if selected_kind == 'percent' %}selected{% endif %}>Percentage</option>
+            </select>
+        </label>
+        <label>Value<input name="value" type="number" min="0" step="0.01"
+            value="{{ entries.get('value', '') if failed else (setting.value if setting else '') }}" required></label>
+        {% endif %}
+        <label class="checkbox"><input type="checkbox" name="active" {% if active %}checked{% endif %}>Active</label>
+        <button class="button {{ 'secondary' if setting else 'primary' }}" name="intent" value="save">
+            {{ 'Save' if setting else ('Add tax rate' if kind == 'tax' else 'Add discount preset') }}
+        </button>
+        {% if setting %}
+            {% if setting.used %}
+            <span class="product-id">Used in sales</span>
+            {% else %}
+            <button class="button danger-outline" name="intent" value="remove" formnovalidate>Remove</button>
+            {% endif %}
+        {% endif %}
+    </form>
+{% endmacro %}
+{% block content %}
+<header class="page-header"><h1>Taxes &amp; Discounts</h1></header>
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+<section class="surface report-section" id="taxes" aria-labelledby="tax-heading">
+    <div class="surface-heading"><h2 id="tax-heading">Taxes</h2></div>
+    <p class="pricing-note">Checkout adds tax to the price after any discount. Choose an active default rate to apply tax to products using the default.</p>
+    {{ setting_form('tax') }}
+    {% for tax in taxes %}{{ setting_form('tax', tax) }}{% endfor %}
+</section>
+<section class="surface report-section" id="product-tax" aria-labelledby="product-tax-heading">
+    <div class="surface-heading"><h2 id="product-tax-heading">Product tax override</h2></div>
+    {% if products %}
+    <p class="pricing-note">Products with an inactive override are untaxed until you activate the rate or change the override.</p>
+    <form class="filters" action="{{ pricing_url }}/product-tax" method="post">
+        <label>Product
+            <select name="product_id" required>
+                <option value="">Choose a product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}" {% if form_kind == 'product' and entries.get('product_id') == product.id | string %}selected{% endif %}>
+                    {{ product.name }} (#{{ product.id }}) ·
+                    {% if product.tax_exempt %}No tax{% elif product.tax_rate_id %}{{ product.tax_label }}{{ ' (inactive)' if not product.tax_active }}{% else %}Default rate{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Apply
+            <select name="tax_choice" required>
+                {% set choice = entries.get('tax_choice') if form_kind == 'product' else '' %}
+                <option value="default">Default rate</option>
+                <option value="exempt" {% if choice == 'exempt' %}selected{% endif %}>No tax</option>
+                {% for tax in taxes if tax.active %}
+                <option value="{{ tax.id }}" {% if choice == tax.id | string %}selected{% endif %}>{{ tax.label }} ({{ tax.rate }}%)</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button class="button primary" type="submit">Save product tax</button>
+    </form>
+    {% else %}<p class="pricing-note">Add a product to set its tax rate.</p>{% endif %}
+</section>
+<section class="surface report-section" id="discounts" aria-labelledby="discount-heading">
+    <div class="surface-heading"><h2 id="discount-heading">Discounts</h2></div>
+    {{ setting_form('discount') }}
+    {% for discount in discounts %}{{ setting_form('discount', discount) }}{% endfor %}
+</section>
+{% endblock %}

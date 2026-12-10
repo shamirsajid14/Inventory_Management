@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from psycopg.errors import CheckViolation
 import pytest
 
-from admin_app import app
-import models
+from inventory_app.web import app
+from inventory_app.inventory import models
 
 
 def sale_of(quantity, *, unit="piece", price="120", stock="5"):

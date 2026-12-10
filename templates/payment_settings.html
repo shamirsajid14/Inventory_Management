@@ -1,0 +1,72 @@
+{% extends 'base.html' %}
+{% macro credential(field, configured=false) %}
+<label>{{ field.label }}
+    <input type="password" name="{{ field.name }}" maxlength="1024" autocomplete="new-password"
+        {% if configured %}placeholder="Leave blank to keep saved value"{% elif field.required %}required{% endif %}>
+    {% if configured %}<span class="product-id">Configured</span>{% endif %}
+</label>
+{% endmacro %}
+{% block content %}
+<header class="page-header"><h1>Payment Settings</h1></header>
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+<section class="surface" aria-labelledby="new-connection">
+    <div class="surface-heading"><h2 id="new-connection">Add a connection</h2></div>
+    <p class="pricing-note">Test simulator supports Card terminal and Wallet/QR in Sandbox.
+        {% if not providers.values() | selectattr('live_verified') | list %}No live provider is available.{% endif %}
+    </p>
+    <form class="filters" action="{{ settings_url }}/save" method="post" aria-label="Add payment connection">
+        <label>Payment method<select name="method" required>
+            {% for method, label in methods.items() %}<option value="{{ method }}">{{ label }}</option>{% endfor %}
+        </select></label>
+        <label>Provider<select name="provider" required>
+            {% for provider in providers.values() %}<option value="{{ provider.name }}">{{ provider.label }}</option>{% endfor %}
+        </select></label>
+        <label>Mode<select name="mode" required>
+            <option value="sandbox">Sandbox</option>
+            <option value="live" {% if not providers.values() | selectattr('live_verified') | list %}disabled{% endif %}>Live</option>
+        </select></label>
+        {% for field in (providers.values() | first).fields %}{{ credential(field) }}{% endfor %}
+        <button class="button primary" type="submit">Save connection</button>
+    </form>
+</section>
+{% for connection in connections %}
+{% set provider = providers.get(connection.provider) %}
+{% set connection_name = methods[connection.method] ~ ' · ' ~ connection.mode | title %}
+<section class="surface report-section" aria-label="{{ connection_name }}">
+    <div class="surface-heading">
+        <h2>{{ connection_name }}</h2>
+        <span class="product-id">{{ provider.label if provider else connection.provider }}</span>
+    </div>
+    <dl class="payment-connection-status">
+        <div><dt>Configuration</dt><dd>Configured</dd></div>
+        <div><dt>Connection test</dt><dd>
+            {% if connection.test_passed is none %}Untested{% elif connection.test_passed %}Passed{% else %}Failed{% endif %}
+            {% if connection.tested_at %} · {{ connection.tested_at.strftime('%d %b %Y %H:%M') }} PKT{% endif %}
+        </dd></div>
+        <div><dt>Checkout</dt><dd>{{ 'Enabled' if connection.enabled else 'Disabled' }}</dd></div>
+        <div><dt>Last changed</dt><dd>{{ connection.changed_by or 'System' }} · {{ connection.changed_at.strftime('%d %b %Y %H:%M') }} PKT</dd></div>
+    </dl>
+    {% if provider and provider.fields %}
+    <form class="filters" action="{{ settings_url }}/save" method="post" aria-label="Update {{ connection_name }}">
+        <input type="hidden" name="id" value="{{ connection.id }}">
+        {% for field in provider.fields %}{{ credential(field, field.name in connection.configured_fields) }}{% endfor %}
+        <button class="button secondary" type="submit">Save changes</button>
+    </form>
+    {% endif %}
+    {% if provider and 'webhook_secret' in connection.configured_fields %}
+    <p class="pricing-note">Webhook path <code>/api/payments/webhooks/{{ connection.provider }}/{{ connection.current_revision }}</code></p>
+    {% endif %}
+    <form class="filters" method="post" aria-label="Manage {{ connection_name }}">
+        {% if provider %}
+        <button name="intent" value="test" class="button secondary" formaction="{{ settings_url }}/{{ connection.id }}/test">Test Connection</button>
+        {% endif %}
+        {% if connection.enabled %}
+        <button name="intent" value="disable" class="button secondary" formaction="{{ settings_url }}/{{ connection.id }}/disable">Disable</button>
+        {% elif provider %}
+        <button name="intent" value="enable" class="button primary" formaction="{{ settings_url }}/{{ connection.id }}/enable"
+            {% if not connection.test_passed %}disabled{% endif %}>Enable</button>
+        {% endif %}
+    </form>
+</section>
+{% endfor %}
+{% endblock %}

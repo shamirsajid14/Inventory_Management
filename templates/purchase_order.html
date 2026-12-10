@@ -4,7 +4,7 @@
 {% set listed_ids = items | map(attribute='product_id') | list %}
 <header class="page-header">
     <div>
-        <h1>{{ 'Purchase order #' ~ order.id if order else 'New purchase order' }}</h1>
+        <h1>{{ 'Purchase order #' ~ order.document_number if order else 'New purchase order' }}</h1>
         {% if order %}<p>{{ order.supplier_name }} · {{ statuses[order.status] }}</p>{% endif %}
         {% if order and not draft %}
         <p>Expected delivery {{ order.expected_delivery_date or '—' }}</p>
@@ -36,6 +36,10 @@
             <input type="date" name="expected_delivery_date"
                 value="{{ entries.get('expected_delivery_date', (order.expected_delivery_date or '') if order else '') }}">
         </label>
+        <label>Planned receiving location<select name="location_id">
+            {% set chosen_location = entries.get('location_id', order.location_id if order else 1) | string %}
+            {% for location in locations %}<option value="{{ location.id }}"{% if location.id | string == chosen_location %} selected{% endif %}>{{ location.name }}</option>{% endfor %}
+        </select></label>
         <button type="submit" class="button primary">{{ 'Save details' if order else 'Create draft' }}</button>
     </form>
     {% else %}
@@ -50,6 +54,10 @@
     {% if receiving %}
     <form id="receive-delivery" action="{{ order_url }}/receive" method="post">
         <input type="hidden" name="request_id" value="{{ request_id }}">
+        <div class="filters"><label>Receive into<select name="location_id">
+            {% set chosen_location = entries.get('location_id', order.location_id) | string %}
+            {% for location in locations %}<option value="{{ location.id }}"{% if location.id | string == chosen_location %} selected{% endif %}>{{ location.name }}</option>{% endfor %}
+        </select></label></div>
     </form>
     {% endif %}
     {% if items %}
@@ -66,13 +74,15 @@
                     <th scope="col" class="number">Unit cost</th>
                     <th scope="col" class="number">Line total</th>
                     {% if draft %}<th scope="col">Actions</th>{% endif %}
-                    {% if receiving %}<th scope="col">This delivery</th>{% endif %}
+                    {% if delivery_inputs %}<th scope="col">This delivery</th><th scope="col">Batch number</th><th scope="col">Expiry date</th>{% endif %}
                 </tr>
             </thead>
             <tbody>
                 {% for item in items %}
                 {% set item_form = 'item-' ~ item.product_id %}
                 {% set amount_field = 'received_' ~ item.product_id %}
+                {% set batch_field = 'batch_number_' ~ item.product_id %}
+                {% set expiry_field = 'expiry_' ~ item.product_id %}
                 {% set editing = entries.get('product_id') == item.product_id | string %}
                 <tr>
                     <th scope="row">{{ item.name }} <span class="product-id">#{{ item.product_id }} · {{ item.unit }}</span></th>
@@ -103,15 +113,28 @@
                         </form>
                     </td>
                     {% endif %}
-                    {% if receiving %}
+                    {% if delivery_inputs %}
+                    {% set show_input = item.outstanding > 0 and receiving or entries.get(amount_field) or entries.get(batch_field) or entries.get(expiry_field) %}
                     <td>
-                        {% if item.outstanding > 0 %}
-                        <input type="number" name="{{ amount_field }}" form="receive-delivery"
+                        {% if show_input %}
+                        <input type="{{ 'text' if error and error.field == 'quantity' and entries.get(amount_field) else 'number' }}"
+                            name="{{ amount_field }}" form="receive-delivery"
                             aria-label="Quantity received for {{ item.name }} in {{ item.unit }}"
                             min="0" max="{{ item.outstanding }}" step="{{ unit_steps[item.unit] }}"
-                            value="{{ entries.get(amount_field, '') }}">
+                            value="{{ entries.get(amount_field, '') }}" {% if not receiving %}readonly{% endif %}>
                         {% else %}—{% endif %}
                     </td>
+                    <td>{% if show_input %}
+                        <input name="{{ batch_field }}" form="receive-delivery" maxlength="80"
+                            aria-label="Batch number for {{ item.name }}" value="{{ entries.get(batch_field, '') }}"
+                            {% if not receiving %}readonly{% endif %}>
+                        {% else %}—{% endif %}</td>
+                    <td>{% if show_input %}
+                        <input type="{{ 'text' if error and error.field == 'expiry' and entries.get(expiry_field) else 'date' }}"
+                            name="{{ expiry_field }}" form="receive-delivery" placeholder="YYYY-MM-DD"
+                            aria-label="Expiry date for {{ item.name }}" value="{{ entries.get(expiry_field, '') }}"
+                            {% if not receiving %}readonly{% endif %}>
+                        {% else %}—{% endif %}</td>
                     {% endif %}
                 </tr>
                 {% endfor %}

@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header"><h1>Audit history</h1></header>
+<section class="surface">
+    <form class="filters" method="get">
+        <label>Staff member, action, or record<input name="q" value="{{ q }}" maxlength="100"></label>
+        <button class="button secondary" type="submit">Search</button>
+    </form>
+    {% if events %}
+    <div class="table-scroll"><table>
+        <thead><tr><th>Time (PKT)</th><th>Staff member</th><th>Action</th><th>Record</th></tr></thead>
+        <tbody>{% for event in events %}<tr>
+            <td>{{ event.occurred_at.strftime('%d %b %Y, %H:%M:%S') }}</td>
+            <td>{{ event.staff_name or 'System' }}</td><td>{{ event.action }}</td>
+            <td>{{ event.record_type }} #{{ event.record_id }}</td>
+        </tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<div class="empty"><p>No matching audit events.</p></div>{% endif %}
+</section>
+{% endblock %}

@@ -11,9 +11,9 @@ from fastapi.testclient import TestClient
 from psycopg.errors import CheckViolation
 import pytest
 
-from admin_app import app
-import models
-from reports import build_report
+from inventory_app.web import app
+from inventory_app.inventory import models
+from inventory_app.reports import build_report
 
 
 def product(name="Eggs", unit="dozen", stock="0"):

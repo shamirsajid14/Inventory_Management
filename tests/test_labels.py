@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 
-from admin_app import app
-import models
-from qr_labels import make_product_qr, product_qr_payload
+from inventory_app.web import app
+from inventory_app.inventory import models
+from inventory_app.checkout.qr_labels import make_product_qr, product_qr_payload
 
 
 def test_mixed_batch_uses_same_id_payload_on_each_label_and_reprint(test_database):

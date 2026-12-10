@@ -1,47 +1,73 @@
 {% extends 'base.html' %}
+{% macro item_name(line) %}
+    {{ line.name }}{% if line.batch_label %} · {{ line.batch_label }}{% endif %}
+{% endmacro %}
+{% macro item_discount(line) %}
+    {{ line.discount_amount | money }}{% if line.discount_kind == 'percent' %} ({{ line.discount_value }}%){% endif %}
+    {% if line.discount_label %}<small>{{ line.discount_label }}</small>{% endif %}
+{% endmacro %}
+{% macro item_tax(line) %}
+    {{ line.tax_amount | money }}
+    {% if line.tax_label %}<small>{{ line.tax_label }} ({{ line.tax_rate }}%)</small>{% endif %}
+{% endmacro %}
 {% block content %}
 <link rel="stylesheet" href="/static/print.css">
 <script defer src="/static/print.js"></script>
 <nav class="page-actions receipt-actions no-print" aria-label="Receipt actions">
     <button type="button" class="button primary" data-print>Print receipt</button>
-    <a class="button secondary" href="?layout=standard" {% if layout == 'standard' %}aria-current="page"{% endif %}>Standard</a>
+    <a class="button secondary" href="?layout=standard" {% if layout == 'standard' %}aria-current="page"{% endif %}>A4</a>
     <a class="button secondary" href="?layout=narrow" {% if layout == 'narrow' %}aria-current="page"{% endif %}>Narrow (80 mm)</a>
     <a class="button secondary" href="/admin/checkout">Back to checkout</a>
 </nav>
 <article class="print-document surface receipt-document receipt-{{ layout }}">
     <header class="receipt-heading">
-        <p class="receipt-store">{{ store_name }}</p>
-        {% if store_contact %}<p class="receipt-contact">{{ store_contact }}</p>{% endif %}
-        <h1>Receipt #{{ receipt.id }}</h1>
-        <p>{{ receipt.issued_at.strftime('%d %b %Y %H:%M:%S') }} PKT</p>
+        <div class="receipt-brand">
+            <p class="receipt-store">{{ store_name }}</p>
+            {% if store_contact %}<p class="receipt-contact">{{ store_contact }}</p>{% endif %}
+        </div>
+        <div class="receipt-meta">
+            <h1>Receipt #{{ receipt.number }}</h1>
+            <time datetime="{{ receipt.issued_at.isoformat() }}+05:00">{{ receipt.issued_at.strftime('%d %b %Y, %H:%M:%S') }} PKT</time>
+        </div>
+        <p>{{ receipt.location }}</p>
     </header>
     {% if layout == 'narrow' %}
     <ul class="receipt-items">
         {% for line in lines %}<li>
-            <strong>{{ line.name }}</strong>
+            <strong>{{ item_name(line) }}</strong>
             <div><span>{{ line.quantity | quantity(line.unit) }} × {{ line.unit_price | money }}</span><span>{{ line.gross | money }}</span></div>
-            {% if line.discount_amount %}<div><span>Discount{% if line.discount_kind == 'percent' %} ({{ line.discount_value }}%){% endif %}</span><span>−{{ line.discount_amount | money }}</span></div>{% endif %}
-            <div><span>Line total</span><strong>{{ line.total | money }}</strong></div>
+            {% if line.discount_kind %}<div><span>Discount</span><span>{{ item_discount(line) }}</span></div>{% endif %}
+            {% if line.tax_label %}<div><span>Tax</span><span>{{ item_tax(line) }}</span></div>{% endif %}
+            <div class="receipt-line-total"><span>Line total</span><strong>{{ line.total | money }}</strong></div>
         </li>{% endfor %}
     </ul>
     {% else %}
-    <div class="table-scroll"><table>
-        <thead><tr><th>Item</th><th>Quantity</th><th>Unit price (PKR)</th><th>Gross (PKR)</th><th>Discount (PKR)</th><th>Total (PKR)</th></tr></thead>
-        <tbody>{% for line in lines %}<tr><th scope="row">{{ line.name }}</th>
-            <td>{{ line.quantity | quantity(line.unit) }}</td><td>{{ line.unit_price | money }}</td><td>{{ line.gross | money }}</td>
-            <td>{{ line.discount_amount | money }}{% if line.discount_kind == 'percent' %} ({{ line.discount_value }}%){% endif %}</td>
-            <td>{{ line.total | money }}</td>
+    <div class="table-scroll"><table class="receipt-table">
+        <thead><tr><th>Item</th><th>Quantity</th><th>Unit price</th><th>Discount</th><th>Tax</th><th>Line total</th></tr></thead>
+        <tbody>{% for line in lines %}<tr>
+            <th scope="row">{{ item_name(line) }}</th>
+            <td>{{ line.quantity | quantity(line.unit) }}</td><td>{{ line.unit_price | money }}</td>
+            <td>{{ item_discount(line) }}</td><td>{{ item_tax(line) }}</td><td>{{ line.total | money }}</td>
         </tr>{% endfor %}</tbody>
     </table></div>
     {% endif %}
-    <dl class="receipt-totals">
+    <dl class="receipt-totals" aria-label="Receipt totals in PKR">
         <div><dt>Subtotal</dt><dd>{{ receipt.gross | money }}</dd></div>
-        <div><dt>Discounts</dt><dd>{{ receipt.discounts | money }}</dd></div>
-        <div class="receipt-final"><dt>Total</dt><dd>{{ receipt.total | money }}</dd></div>
-        {% if receipt.shift_id %}
-        <div><dt>Cash tendered</dt><dd>{{ receipt.cash_tendered | money }}</dd></div>
-        <div><dt>Change</dt><dd>{{ receipt.change_due | money }}</dd></div>
+        <div><dt>Discount</dt><dd>{{ receipt.discounts | money }}</dd></div>
+        <div><dt>Tax</dt><dd>{{ receipt.tax | money }}</dd></div>
+        <div class="receipt-final"><dt>Total paid</dt><dd>{{ receipt.total | money }}</dd></div>
+        <div><dt>Cash received</dt><dd>{{ receipt.cash_tendered | money if receipt.cash_tendered is not none else '—' }}</dd></div>
+        <div><dt>Change</dt><dd>{{ receipt.change_due | money if receipt.change_due is not none else '—' }}</dd></div>
+        {% if receipt.payments | length > 1 or (receipt.payments and receipt.payments[0].method != 'cash') %}
+        {% for payment in receipt.payments %}
+        <div><dt>{{ payment.method | title }} applied</dt><dd>{{ payment.amount | money }}</dd></div>
+        {% endfor %}
         {% endif %}
     </dl>
+    <footer class="receipt-reference">
+        <img src="data:image/png;base64,{{ receipt_qr }}" width="84" height="84" alt="QR for receipt {{ receipt.number }}">
+        <strong>{{ receipt.number }}</strong>
+        <small>Receipt number for returns</small>
+    </footer>
 </article>
 {% endblock %}

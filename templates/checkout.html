@@ -2,18 +2,22 @@
 {% block content %}
 <header class="page-header">
     <h1>Checkout</h1>
-    <a class="button secondary" href="/admin/register">{{ 'Register shift #' ~ shift_id if shift_id else 'Open a register shift' }}</a>
+    {% if not unassigned %}<a class="button secondary" href="/admin/register?location_id={{ location_id }}">{{ 'Register shift #' ~ shift_id if shift_id else 'Open a register shift' }}</a>{% endif %}
 </header>
+{% if unassigned %}<p>Ask an Owner to assign a stock location before checking out.</p>{% else %}
 <script defer src="/static/vendor/jsQR-1.4.0.js"></script>
 <script defer src="/static/checkout.js"></script>
 
 <section class="surface" aria-label="Product lookup">
     <form id="checkout-lookup" class="filters" action="/admin/checkout" method="get">
+        <label>Checkout location<select name="location_id">{% for location in locations %}
+            <option value="{{ location.id }}"{% if location.id == location_id %} selected{% endif %}>{{ location.name }}</option>
+        {% endfor %}</select></label>
         <label>Look up by<select name="mode">
             <option value="code">Barcode or QR code</option>
             <option value="id" {% if mode == 'id' %}selected{% endif %}>Product ID</option>
         </select></label>
-        <label for="checkout-code">Product code or ID
+        <label for="checkout-code">Product or batch code
             <input id="checkout-code" type="text" name="code" value="{{ code }}" maxlength="64" autocomplete="off"
                 spellcheck="false" autofocus required>
         </label>
@@ -29,15 +33,22 @@
     <p class="checkout-feedback" id="checkout-last-added" role="status"></p>
     <p class="checkout-feedback form-error" id="checkout-lookup-error" role="alert" hidden></p>
 
-    {% if product %}
-    <div class="surface-heading">
-        <div>
+    <div id="checkout-batches" class="checkout-batches" {% if not product %}hidden{% endif %}>
+        {% if product %}
             <h2>{{ product.name }}</h2>
             <p>{{ product.price | money }} per {{ product.unit }}</p>
             <p>In stock: {{ product.quantity | quantity(product.unit) }}</p>
-        </div>
+            {% if product.batches %}<p>Select or scan the batch printed on the item.</p>{% endif %}
+            {% for batch in ([product.batch] if product.batch else product.batches) %}
+            <p>{{ batch.label }} · {{ batch.remaining_label }} remaining · {{ batch.expiry_text }}</p>
+            {% if batch.alert %}<p class="form-error" role="alert">{{ batch.alert }}</p>{% endif %}
+            {% endfor %}
+            {% if not product.batch and product.unbatched_remaining | float > 0 %}
+            <p>{{ product.unbatched_label }} · Unknown expiry</p>
+            {% endif %}
+        {% endif %}
     </div>
-    {% elif code %}
+    {% if code and not product %}
     <p role="alert">No product matches that code. Check the label and try again.</p>
     {% endif %}
 </section>
@@ -45,25 +56,48 @@
     <div class="surface-heading"><h2 id="cart-title">Cart</h2></div>
     <p id="checkout-error" class="form-error" role="alert" hidden></p>
     <div class="table-scroll"><table>
-        <thead><tr><th>Product</th><th>Quantity</th><th>Discount</th><th>Line total (PKR)</th><th><span class="skip-link">Actions</span></th></tr></thead>
+        <thead><tr><th>Product</th><th>Quantity</th><th>Discount</th><th>Tax</th><th>Line total (PKR)</th><th><span class="skip-link">Actions</span></th></tr></thead>
         <tbody id="cart-lines"></tbody>
     </table></div>
     <div class="filters">
-        <strong>Total <output id="checkout-total">Rs 0.00</output></strong>
+        <dl class="checkout-price-summary" aria-label="Payment breakdown">
+            <div><dt>Subtotal</dt><dd><output id="checkout-subtotal">Rs 0.00</output></dd></div>
+            <div><dt>Discount</dt><dd><output id="checkout-discount">Rs 0.00</output></dd></div>
+            <div><dt>Tax</dt><dd><output id="checkout-tax">Rs 0.00</output></dd></div>
+            <div><dt>Total due</dt><dd><output id="checkout-total">Rs 0.00</output></dd></div>
+        </dl>
         {% if shift_id %}
         <label>Cash tendered (PKR)<input id="checkout-cash" type="number" min="0" step="0.01" required></label>
+        {% for method, provider in payment_options.items() %}
+        <label>{{ ('Test ' ~ method) if provider == 'test' else (method | title) }} (PKR)
+            <input id="checkout-{{ method }}" type="number" min="0" step="0.01" data-provider="{{ provider }}">
+        </label>
+        {% endfor %}
         {% else %}<p>Open a register shift to confirm a cash sale.</p>{% endif %}
         <button type="button" id="checkout-confirm" class="button primary" disabled>Confirm sale</button>
+        <button type="button" id="checkout-payment-check" class="button secondary" hidden>Check payment</button>
+        <span id="checkout-payment-status" role="status"></span>
+        <a id="checkout-new" href="/admin/checkout?location_id={{ location_id }}" hidden>Start new checkout</a>
     </div>
 </section>
 <template id="cart-line-template"><tr>
-    <th scope="row" class="cart-product"></th>
+    <th scope="row"><span class="cart-product"></span><small class="cart-batch product-id"></small></th>
     <td><input type="number" class="cart-quantity" required></td>
-    <td><select class="cart-discount-kind">
-        <option value="">None</option><option value="fixed">Fixed (PKR)</option><option value="percent">Percentage</option>
+    <td class="cart-discount-controls">
+    {% if presets %}
+    <select class="cart-discount-preset">
+        <option value="">Choose a preset</option>
+        {% for preset in presets %}
+        <option value="{{ preset.id }}">{{ preset.label }} · {{ (preset.value ~ '%') if preset.kind == 'percent' else (preset.value | money) }}</option>
+        {% endfor %}
     </select>
-    <input type="number" class="cart-discount-value" min="0" step="0.01" disabled>
+    {% endif %}
+    <span {% if not request.state.staff.can("manager") %}hidden{% endif %}><select class="cart-discount-kind" aria-label="Manual discount type">
+        <option value="">None</option>{% if request.state.staff.can("manager") %}<option value="fixed">Fixed (PKR)</option><option value="percent">Percentage</option>{% endif %}
+    </select>
+    <input type="number" class="cart-discount-value" min="0" step="0.01" disabled></span>
     <small class="cart-discount-applied"></small></td>
+    <td class="cart-line-tax"></td>
     <td class="cart-line-total"></td>
     <td><button type="button" class="row-button cart-remove">Remove</button></td>
 </tr></template>
@@ -72,11 +106,12 @@
     <div class="surface-heading"><h2 id="receipt-list">Recent receipts</h2></div>
     <table><thead><tr><th>Receipt</th><th>Date (PKT)</th><th>Total (PKR)</th><th>Action</th></tr></thead>
         <tbody>{% for receipt in receipts %}<tr>
-            <th scope="row"><a href="/admin/checkout/receipts/{{ receipt.id }}">Receipt #{{ receipt.id }}</a></th>
+            <th scope="row"><a href="/admin/checkout/receipts/{{ receipt.number }}">Receipt #{{ receipt.number }}</a></th>
             <td>{{ receipt.issued_at.strftime('%d %b %Y %H:%M') }}</td><td>{{ receipt.total | money }}</td>
-            <td><a class="row-button" href="/admin/checkout/receipts/{{ receipt.id }}?layout=narrow" aria-label="Reprint receipt #{{ receipt.id }}">Reprint</a></td>
+            <td><a class="row-button" href="/admin/checkout/receipts/{{ receipt.number }}?layout=narrow" aria-label="Reprint receipt #{{ receipt.number }}">Reprint</a></td>
         </tr>{% endfor %}</tbody>
     </table>
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -2,9 +2,9 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from admin_app import app
-import cash_register
-import models
+from inventory_app.web import app
+from inventory_app.payments import cash_register
+from inventory_app.inventory import models
 
 
 def checkout_payload(products, total, *, tender="1000.00"):
@@ -92,7 +92,8 @@ def test_receipt_search_shows_all_items_and_return_quantities():
     with TestClient(app) as client:
         receipt_url = client.post("/admin/checkout", json=payload).json()["receipt_url"]
         receipt_id = int(receipt_url.rsplit("/", 1)[1])
-        _, result = models.get_sales_page(1, page_size=100, receipt_id=receipt_id)
+        from inventory_app.checkout import pos
+        _, result = models.get_sales_page(1, page_size=100, receipt_id=pos.receipt_internal_id(receipt_id))
         sale = next(item for item in result.items if item.product_id == products[0].id)
         assert models.record_sale_return(sale.id, "1", "resellable", "Test refund", uuid4()).refund == 80
         found = client.get("/admin/sales", params={"receipt": f"#{receipt_id}"})

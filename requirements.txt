@@ -7,3 +7,4 @@ tzdata
 httpx>=0.27,<1
 pytest>=8,<10
 qrcode[pil]>=8,<9
+cryptography>=43

@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from models import PAISA, UNIT_STEPS, get_sales_report_rows
+from inventory_app.inventory.models import PAISA, UNIT_STEPS, get_sales_report_rows
 
 
 def report_dates(start, end):
@@ -24,6 +24,8 @@ class Totals:
     revenue: Decimal = Decimal(0)
     discounts: Decimal = Decimal(0)
     refunds: Decimal = Decimal(0)
+    tax_collected: Decimal = Decimal(0)
+    tax_refunded: Decimal = Decimal(0)
     known_cogs: Decimal = Decimal(0)
     missing: int = 0
     unknown_sales: int = 0
@@ -37,7 +39,11 @@ class Totals:
 
     @property
     def net_sales(self):
-        return self.revenue - self.discounts - self.refunds
+        return self.revenue - self.discounts - (self.refunds - self.tax_refunded)
+
+    @property
+    def net_tax(self):
+        return self.tax_collected - self.tax_refunded
 
     @property
     def profit_status(self):
@@ -51,11 +57,12 @@ class Totals:
             return None
         return self.covered_revenue.quantize(PAISA) - self.covered_cogs.quantize(PAISA)
 
-    def add(self, unit, quantity, price, refund, condition, costed, cost, discount):
+    def add(self, unit, quantity, price, refund, condition, costed, cost, discount, tax):
         if refund is None:
             self.sales += 1
             self.quantities[unit] += quantity
             self.known_cogs += cost
+            self.tax_collected += tax
             if costed < quantity:
                 self.unknown_sales += 1
                 self.unknown_sold[unit] += quantity - costed
@@ -72,9 +79,11 @@ class Totals:
             return
 
         self.refunds += refund
+        self.tax_refunded += tax
+        refund_before_tax = refund - tax
         if condition == "damaged":
             self.covered_events += 1
-            self.covered_revenue -= refund
+            self.covered_revenue -= refund_before_tax
             return
         self.known_cogs -= cost
         if costed < quantity:
@@ -82,13 +91,13 @@ class Totals:
             self.unknown_restocked[unit] += quantity - costed
         if costed:
             self.covered_events += 1
-            self.covered_revenue -= refund * costed / quantity
+            self.covered_revenue -= refund_before_tax * costed / quantity
             self.covered_cogs -= cost
 
 
-def build_report(start, end):
+def build_report(start, end, location_ids=None):
     daily, products, total = {}, {}, Totals()
-    for day, product_id, name, *event in get_sales_report_rows(start, end):
+    for day, product_id, name, *event in get_sales_report_rows(start, end, location_ids):
         if day not in daily:
             daily[day] = Totals()
         key = (product_id, name)

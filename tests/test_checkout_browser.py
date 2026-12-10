@@ -1,19 +1,29 @@
 import os
 import re
 import socket
+from contextlib import contextmanager
+from datetime import timedelta
 from threading import Thread
 from time import monotonic, sleep
 
 import pytest
 import uvicorn
 
-from admin_app import app
-import models
+from inventory_app.web import app
+from inventory_app.inventory import models
+from conftest import TEST_SESSION
 from test_gross_profit import receive
+from test_stock_batches import batch_order
 
 
-@pytest.fixture
-def dashboard():
+def browser_page(browser, dashboard):
+    page = browser.new_page()
+    page.context.add_cookies([{"name": "inventory_session", "value": TEST_SESSION, "url": dashboard}])
+    return page
+
+
+@contextmanager
+def serve_dashboard():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -30,6 +40,12 @@ def dashboard():
         finally:
             server.should_exit = True
             worker.join(timeout=10)
+
+
+@pytest.fixture
+def dashboard():
+    with serve_dashboard() as url:
+        yield url
 
 
 def print_pdf(page, width, height):
@@ -57,7 +73,7 @@ def test_checkout_browser_workflow(dashboard, test_database, monkeypatch):
 
     with browser_api.sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=os.environ["INVENTORY_BROWSER_CHANNEL"])
-        page = browser.new_page()
+        page = browser_page(browser, dashboard)
         egg_label = None
         for layout, dimensions in (("a4", (595.28, 841.89)), ("single", (184.25, 127.56))):
             page.goto(dashboard + "/admin/products/labels")
@@ -184,4 +200,111 @@ def test_checkout_browser_workflow(dashboard, test_database, monkeypatch):
         page.get_by_label("Counted cash (PKR)").fill("710")
         page.get_by_role("button", name="Close shift").click()
         expect(page.get_by_text("Rs -2.00", exact=True)).to_be_visible()
+        browser.close()
+
+
+def verify_batch_checkout(page, dashboard, *, name="Browser batch milk"):
+    from playwright.sync_api import expect
+
+    product = models.add_product(name, "100", "0", "0", "")
+    order_id = batch_order(product, "7")
+    order_url = f"{dashboard}/admin/purchase-orders/{order_id}"
+    today = models.pakistan_today()
+    expired_on, valid_on = today - timedelta(days=1), today + timedelta(days=5)
+    page.goto(order_url)
+    for quantity, number, expiry in (("3", "CAM-PAST", expired_on), ("4", "CAM-FRESH", valid_on)):
+        page.get_by_label(f"Quantity received for {name} in piece").fill(quantity)
+        page.get_by_label(f"Batch number for {name}").fill(number)
+        page.get_by_label(f"Expiry date for {name}").fill(expiry.isoformat())
+        page.get_by_role("button", name="Record delivery").click()
+        expect(page.get_by_text("Delivery recorded.", exact=True)).to_be_visible()
+
+    expired, valid = models.checkout_lookup(f"product:{product.id}", "code")["batches"]
+    sources = []
+    for batch in (expired, valid):
+        page.goto(f"{dashboard}/admin/batches/{batch['id']}/label")
+        expect(page.get_by_text(batch["code"], exact=True)).to_be_visible()
+        expect(page.get_by_text(batch["expires_on"].isoformat(), exact=True)).to_be_visible()
+        image = page.get_by_role("img", name=f"QR for {batch['code']}")
+        page.wait_for_function("Array.from(document.images).every(img => img.complete && img.naturalWidth)")
+        sources.append(image.get_attribute("src"))
+    print_pdf(page, 184.25, 127.56)
+
+    page.goto(dashboard + "/admin/register")
+    if page.get_by_role("button", name="Open shift").count():
+        page.get_by_label("Starting cash (PKR)").fill("0")
+        page.get_by_role("button", name="Open shift").click()
+    expect(page.get_by_role("heading", name="Shift #", exact=False)).to_be_visible()
+    shift_url = page.url
+    page.add_init_script(
+        """Object.defineProperty(navigator, "mediaDevices", {configurable: true, value: {
+            getUserMedia: async () => {
+                const canvas = document.createElement("canvas");
+                canvas.width = 640;
+                canvas.height = 480;
+                const context = canvas.getContext("2d");
+                const image = new Image();
+                image.src = window.testQrSource;
+                await image.decode();
+                const stream = canvas.captureStream(15);
+                const timer = setInterval(() => {
+                    if (!stream.active) return clearInterval(timer);
+                    context.fillStyle = "white";
+                    context.fillRect(0, 0, 640, 480);
+                    context.drawImage(image, 160, 80, 320, 320);
+                }, 70);
+                return stream;
+            },
+        }});"""
+    )
+    page.goto(dashboard + "/admin/checkout")
+
+    def scan(source):
+        page.evaluate("(source) => { window.testQrSource = source; }", source)
+        page.get_by_role("button", name="Scan with camera").click()
+        expect(page.locator("#camera-status")).to_contain_text("Code read.")
+
+    alert = page.locator("#checkout-batches").get_by_role("alert")
+    cart = page.locator("#cart-lines")
+    scan(f"/admin/products/{product.id}/qr.png")
+    expect(alert).to_have_text(f"Batch CAM-PAST expired on {expired_on.isoformat()}.")
+    assert alert.evaluate("(element) => getComputedStyle(element).color") == "rgb(130, 37, 48)"
+    expect(page.get_by_text("Select or scan the batch printed on the item.")).to_be_visible()
+    expect(page.get_by_text(f"CAM-FRESH · 4 pieces remaining · {valid_on.isoformat()}")).to_be_visible()
+    expect(cart.get_by_role("row")).to_have_count(0)
+    page.get_by_role("button", name="Select batch CAM-FRESH").click()
+    expect(cart.get_by_role("row")).to_have_count(1)
+    cart.get_by_role("button", name="Remove").click()
+
+    scan(sources[0])
+    expect(alert).to_have_text(f"Batch CAM-PAST expired on {expired_on.isoformat()}.")
+    expect(cart.get_by_role("row")).to_have_count(0)
+    scan(sources[1])
+    expect(cart.get_by_role("row")).to_have_count(1)
+    expect(cart.get_by_text(f"CAM-FRESH · {valid_on.isoformat()}")).to_be_visible()
+    expect(page.get_by_label(f"Quantity of {name}, batch CAM-FRESH (piece)")).to_have_value("1")
+    page.get_by_label("Cash tendered (PKR)").fill("100")
+    page.get_by_role("button", name="Confirm sale").click()
+    expect(page.get_by_role("heading", name="Receipt #", exact=False)).to_be_visible()
+    expect(page.get_by_text(f"{name} · CAM-FRESH", exact=True)).to_be_visible()
+    assert models.get_stock_batch(expired["id"])["remaining"] == 3
+    assert models.get_stock_batch(valid["id"])["remaining"] == 3
+    assert models.get_product(product.id).quantity == 6
+
+    page.get_by_role("link", name="Back to checkout").click()
+    field = page.get_by_label("Product or batch code")
+    field.fill(valid["code"])
+    field.press("Enter")
+    expect(cart.get_by_text(f"CAM-FRESH · {valid_on.isoformat()}")).to_be_visible()
+    expect(page.get_by_text(f"CAM-FRESH · 3 pieces remaining · {valid_on.isoformat()}")).to_be_visible()
+
+    return product.id, expired, valid, shift_url
+
+
+@pytest.mark.skipif(not os.getenv("INVENTORY_BROWSER_CHANNEL"), reason="Set INVENTORY_BROWSER_CHANNEL to an installed Chromium browser.")
+def test_batch_checkout_browser(dashboard):
+    browser_api = pytest.importorskip("playwright.sync_api")
+    with browser_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.environ["INVENTORY_BROWSER_CHANNEL"])
+        verify_batch_checkout(browser_page(browser, dashboard), dashboard)
         browser.close()

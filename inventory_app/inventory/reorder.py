@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-import models
+from inventory_app.inventory import models
 
 
 HISTORY_DAYS = 28
@@ -44,6 +44,7 @@ class Incoming:
     expected_date: date | None
     unit: str
     outstanding: Decimal
+    document_number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -141,7 +142,7 @@ def calculate_suggestion(product, demand, supplier, incoming, today):
     return Suggestion(supplier, qualifying, expected, quantity, reason)
 
 
-def _demand_inputs(cursor, product_ids, start, today):
+def _demand_inputs(cursor, product_ids, start, today, location_id):
     first = datetime.combine(start, time.min, PAKISTAN_TIME)
     end = datetime.combine(today, time.min, PAKISTAN_TIME)
     cursor.execute(
@@ -149,28 +150,28 @@ def _demand_inputs(cursor, product_ids, start, today):
         SELECT p.id, opening.balance
         FROM products AS p
         CROSS JOIN LATERAL (
-            SELECT balance, occurred_at FROM stock_movements
-            WHERE product_id = p.id AND occurred_at < %s
+            SELECT location_balance AS balance, occurred_at FROM stock_movements
+            WHERE product_id = p.id AND location_id = %s AND occurred_at < %s
             ORDER BY occurred_at DESC, id DESC LIMIT 1
         ) AS opening
         WHERE p.id = ANY(%s) AND NOT EXISTS (
             SELECT 1 FROM sales AS s
             LEFT JOIN stock_movements AS m ON m.sale_id = s.id
-            WHERE s.product_id = p.id AND s.sold_at >= opening.occurred_at
+            WHERE s.product_id = p.id AND s.location_id = %s AND s.sold_at >= opening.occurred_at
               AND s.sold_at < %s AND m.id IS NULL
         )
         """,
-        (first, product_ids, first),
+        (location_id, first, product_ids, location_id, first),
     )
     openings = dict(cursor.fetchall())
     cursor.execute(
         """
-        SELECT product_id, occurred_at AT TIME ZONE 'Asia/Karachi', quantity_change, balance
+        SELECT product_id, occurred_at AT TIME ZONE 'Asia/Karachi', quantity_change, location_balance
         FROM stock_movements
-        WHERE product_id = ANY(%s) AND occurred_at >= %s AND occurred_at < %s
+        WHERE product_id = ANY(%s) AND location_id = %s AND occurred_at >= %s AND occurred_at < %s
         ORDER BY product_id, occurred_at, id
         """,
-        (product_ids, first, end),
+        (product_ids, location_id, first, end),
     )
     movements = defaultdict(lambda: defaultdict(list))
     for product_id, occurred_at, change, balance in cursor:
@@ -182,10 +183,10 @@ def _demand_inputs(cursor, product_ids, start, today):
                max(s.sold_at AT TIME ZONE 'Asia/Karachi') FILTER (WHERE m.id IS NULL)
         FROM sales AS s
         LEFT JOIN stock_movements AS m ON m.sale_id = s.id
-        WHERE s.product_id = ANY(%s) AND s.sold_at >= %s AND s.sold_at < %s
+        WHERE s.product_id = ANY(%s) AND s.location_id = %s AND s.sold_at >= %s AND s.sold_at < %s
         GROUP BY day, s.product_id
         """,
-        (product_ids, first, end),
+        (product_ids, location_id, first, end),
     )
     sales = defaultdict(dict)
     for day, product_id, quantity, last_untracked in cursor:
@@ -193,19 +194,26 @@ def _demand_inputs(cursor, product_ids, start, today):
     return openings, movements, sales
 
 
-def load_reorder_suggestions(today, product_id=None):
+def load_reorder_suggestions(today, product_id=None, location_id=models.DEFAULT_LOCATION):
     start = today - timedelta(days=HISTORY_DAYS)
     with models.connect_db() as connection, connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         cursor.execute(
-            f"SELECT {models.PRODUCT_COLUMNS} FROM products WHERE id = COALESCE(%s, id) ORDER BY lower(name), id",
-            (product_id,),
+            """
+            SELECT p.id, p.name, p.price, COALESCE(stock.quantity, 0), p.min_stock, p.category, p.unit
+            FROM products AS p LEFT JOIN LATERAL (
+                SELECT sum(remaining) AS quantity FROM inventory_cost_layers
+                WHERE product_id = p.id AND unit = p.unit AND location_id = %s
+            ) AS stock ON true
+            WHERE p.id = COALESCE(%s, p.id) ORDER BY lower(p.name), p.id
+            """,
+            (location_id, product_id),
         )
         products = [models.Product(*row) for row in cursor.fetchall()]
         if not products:
             return [], []
         product_ids = [product.id for product in products]
-        openings, movements, sales = _demand_inputs(cursor, product_ids, start, today)
+        openings, movements, sales = _demand_inputs(cursor, product_ids, start, today, location_id)
         cursor.execute(
             """
             SELECT ps.product_id, s.id, s.name, s.lead_time_days FROM product_suppliers AS ps
@@ -221,7 +229,7 @@ def load_reorder_suggestions(today, product_id=None):
         cursor.execute(
             """
             SELECT i.product_id, o.id, s.name, o.expected_delivery_date, i.unit,
-                   i.quantity_ordered - COALESCE(r.received, 0) AS outstanding
+                   i.quantity_ordered - COALESCE(r.received, 0) AS outstanding, o.document_number
             FROM purchase_order_items AS i
             JOIN purchase_orders AS o ON o.id = i.order_id
             JOIN suppliers AS s ON s.id = o.supplier_id
@@ -229,11 +237,11 @@ def load_reorder_suggestions(today, product_id=None):
                 SELECT sum(quantity_received) AS received FROM purchase_delivery_items
                 WHERE order_id = i.order_id AND product_id = i.product_id
             ) AS r ON true
-            WHERE o.status IN ('ordered', 'partially_received') AND i.product_id = ANY(%s)
+            WHERE o.status IN ('ordered', 'partially_received') AND i.product_id = ANY(%s) AND o.location_id = %s
               AND i.quantity_ordered > COALESCE(r.received, 0)
             ORDER BY o.expected_delivery_date, o.id, i.product_id
             """,
-            (product_ids,),
+            (product_ids, location_id),
         )
         incoming = [Incoming(*row) for row in cursor.fetchall()]
 

@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <div><h1>Expiring Stock</h1>{% if product %}<p>{{ product.name }}</p>{% endif %}</div>
+</header>
+<section class="surface" aria-label="In-stock batches">
+    <form class="filters" action="/admin/expiring-stock" method="get">
+        {% if product %}<input type="hidden" name="product_id" value="{{ product.id }}">{% endif %}
+        <label>Expiry window
+            <select name="window">
+                {% for key, label in windows.items() %}
+                <option value="{{ key }}"{% if key == window %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button type="submit" class="button primary">Filter</button>
+        {% if product %}<a href="/admin/expiring-stock?window={{ window }}">Clear product filter</a>{% endif %}
+    </form>
+    {% if batches %}
+    <div class="table-scroll"><table>
+        <thead><tr><th>Product</th><th>Batch</th><th>Expiry date (PKT)</th><th>Remaining</th><th>Actions</th></tr></thead>
+        <tbody>
+            {% for batch in batches %}
+            <tr>
+                <th scope="row">{{ batch.name }}</th>
+                <td>{% if batch.batch_number %}{{ batch.batch_number }} {% endif %}<code>{{ batch.code }}</code></td>
+                <td>{{ batch.expiry_text }}</td>
+                <td>{{ batch.remaining_label }}</td>
+                <td>
+                    <a class="row-button" href="/admin/batches/{{ batch.id }}/label">Print label</a>
+                    <a class="row-button" href="/admin/batches/{{ batch.id }}/waste">Write off</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty"><p>No batches with stock remaining match this filter.</p></div>
+    {% endif %}
+</section>
+{% endblock %}

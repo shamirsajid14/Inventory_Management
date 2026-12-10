@@ -6,10 +6,25 @@
     <div><h1>Label print preview</h1><p>{{ 'A4 sheet' if layout == 'a4' else 'Single label per page' }}</p></div>
     <div class="page-actions">
         <button type="button" class="button primary" data-print>Print or save as PDF</button>
-        <a class="button secondary" href="/admin/products/labels">Pick another batch</a>
+        {% if batch %}
+        <a class="button secondary" href="/admin/expiring-stock?window=all&amp;product_id={{ batch.product_id }}">Back to batches</a>
+        {% else %}<a class="button secondary" href="/admin/products/labels">Pick another batch</a>{% endif %}
     </div>
 </header>
 <div class="label-preview label-preview-{{ layout }}">
+    {% if batch %}
+    <section class="label-page label-page-single" aria-label="Batch label">
+        <article class="product-label batch-label">
+            <strong {% if batch.name|length > 60 %}class="label-name-small"{% elif batch.name|length > 30 %}class="label-name-medium"{% endif %}>{{ batch.name }}</strong>
+            <div class="batch-label-details">
+                <span>{{ batch.batch_number or 'Batch number unavailable' }}</span>
+                <span>{{ batch.expires_on or 'Unknown expiry' }}</span>
+            </div>
+            <img src="/admin/batches/{{ batch.id }}/qr.png" width="68" height="68" alt="QR for {{ batch.code }}">
+            <code>{{ batch.code }}</code>
+        </article>
+    </section>
+    {% endif %}
     {% for sheet in sheets %}
     <section class="label-page label-page-{{ layout }}" aria-label="Label page {{ loop.index }}">
         {% for product in sheet %}

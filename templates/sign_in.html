@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% set section = 'Staff sign-in' %}
+{% block content %}
+<header class="page-header"><h1>Staff sign-in</h1></header>
+<section class="surface">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <form class="sign-in-form" action="/sign-in" method="post">
+        <fieldset class="sign-in-roles">
+            <legend>Staff role</legend>
+            {% for role in ('cashier', 'manager', 'owner') %}
+            <label><input type="radio" name="role" value="{{ role }}" required
+                {% if selected_role == role %}checked{% endif %}>{{ role | title }}</label>
+            {% endfor %}
+        </fieldset>
+        <label>Staff ID<input name="username" value="{{ username or '' }}" autocomplete="username" maxlength="40" required></label>
+        <label>Password<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>
+        <button class="button primary" type="submit">Sign in</button>
+    </form>
+</section>
+{% endblock %}

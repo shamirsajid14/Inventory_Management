@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-header">
+    <div>
+        <h1>Write off batch stock</h1>
+        <p>{{ batch.name }} · {{ batch.label }} · {{ batch.expiry_text }}</p>
+        <p>{{ batch.remaining_label }} remaining</p>
+    </div>
+    <a class="button secondary" href="/admin/expiring-stock?window=all&amp;product_id={{ batch.product_id }}">Back to batches</a>
+</header>
+<section class="surface" aria-label="Batch write-off">
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <form class="filters" method="post">
+        <label>Location<select name="location_id">
+            {% for location in locations %}<option value="{{ location.id }}"{% if entries.get('location_id') == location.id | string %} selected{% endif %}>{{ location.name }}</option>{% endfor %}
+        </select></label>
+        <label>Quantity ({{ batch.unit }})
+            <input type="number" name="quantity" min="{{ unit_steps[batch.unit] }}" step="{{ unit_steps[batch.unit] }}"
+                max="{{ batch.remaining }}" value="{{ entries.get('quantity', '') }}" required>
+        </label>
+        <label>Reason
+            <input name="reason" maxlength="250" value="{{ entries.get('reason', '') }}" list="waste-reasons" required>
+        </label>
+        <datalist id="waste-reasons"><option value="Expired"><option value="Damaged"></datalist>
+        <button type="submit" class="button primary" {% if not batch.remaining %}disabled{% endif %}>Record write-off</button>
+    </form>
+</section>
+{% endblock %}
